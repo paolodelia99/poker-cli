@@ -10,6 +10,7 @@ pub mod errors;
 pub mod events;
 pub mod persistence;
 pub mod protocol;
+pub mod table;
 pub mod tokens;
 pub mod views;
 

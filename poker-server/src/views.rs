@@ -5,16 +5,21 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::Deref;
 
+use poker_core::Card;
 use serde::de::Deserializer;
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
+use crate::engine::Phase;
 use crate::events::Event;
 use crate::protocol::{
-    Blind, EventBody, FinishReason, Flow, HandNumber, Pots, RedactedHole, Reveal, Seat, SeatStack,
-    Street, TimeoutReason, Winner,
+    ActionRecord, Blind, Blinds, EventBody, FinishReason, Flow, HandNumber, Pots, RedactedHole,
+    Reveal, Seat, SeatStack, SeatStatus, SeatView, Snapshot, Status, StatusSeat, Street,
+    TableSummary, TimeoutReason, Turn, Winner, You,
 };
+use crate::table::{SeatSlot, TableState};
 
 /// The sole serializable event-body projection.
 ///
@@ -490,6 +495,334 @@ pub fn public_event_from_projected(event: &ProjectedEvent) -> PublicEvent {
     let mut projected = event.clone();
     strip_private_holes(&Observer::Anonymous, &mut projected.body);
     PublicEvent(projected)
+}
+
+/// A snapshot that has passed through [`view_for`].
+///
+/// The only snapshot type that implements `Serialize`, and it can only be
+/// built by `view_for`. It derefs to the already-redacted [`Snapshot`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectedSnapshot(Snapshot);
+
+impl Deref for ProjectedSnapshot {
+    type Target = Snapshot;
+
+    fn deref(&self) -> &Snapshot {
+        &self.0
+    }
+}
+
+impl Serialize for ProjectedSnapshot {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Exhaustive destructure: adding a field to `Snapshot` fails to compile
+        // here until the wire mirror lists it, so the two cannot drift.
+        let Snapshot {
+            schema,
+            seq,
+            revealed,
+            table,
+            hand,
+            street,
+            board,
+            pots,
+            button,
+            blinds,
+            current_bet,
+            min_raise_to,
+            turn,
+            you,
+            seats,
+            history,
+            events,
+        } = &self.0;
+
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            schema: &'a str,
+            seq: u64,
+            revealed: bool,
+            table: &'a str,
+            hand: u64,
+            street: Street,
+            board: &'a [String],
+            pots: &'a Pots,
+            button: Seat,
+            blinds: &'a Blinds,
+            current_bet: u64,
+            min_raise_to: u64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            turn: Option<Turn>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            you: Option<&'a You>,
+            seats: &'a [SeatView],
+            history: &'a [ActionRecord],
+            events: &'a [ProjectedEvent],
+        }
+
+        Wire {
+            schema,
+            seq: *seq,
+            revealed: *revealed,
+            table,
+            hand: *hand,
+            street: *street,
+            board,
+            pots,
+            button: *button,
+            blinds,
+            current_bet: *current_bet,
+            min_raise_to: *min_raise_to,
+            turn: *turn,
+            you: you.as_ref(),
+            seats,
+            history,
+            events,
+        }
+        .serialize(serializer)
+    }
+}
+
+/// Build one observer's snapshot of a table.
+///
+/// Hole cards are disclosed only for `Observer::Admin { reveal: true }`. The
+/// observer carries the decision, so no caller can pass a reveal flag on behalf
+/// of a spectator or a player.
+pub fn view_for(observer: &Observer, state: &TableState) -> ProjectedSnapshot {
+    let reveal = matches!(observer, Observer::Admin { reveal: true });
+    let hand = state.hand.as_ref();
+    let board = hand
+        .map(|hand| hand.board.iter().map(Card::display).collect())
+        .unwrap_or_default();
+    let pots = hand.map(|hand| hand.pots.clone()).unwrap_or(Pots {
+        main: 0,
+        side: Vec::new(),
+    });
+    let button = hand.map_or(state.options.button, |hand| hand.button);
+    let current_bet = hand.map_or(0, |hand| hand.current_bet);
+    let min_raise_to = hand.map_or(state.options.bb.saturating_mul(2), |hand| hand.min_raise_to);
+    let turn = hand.and_then(|hand| hand.turn).map(|seat| Turn {
+        seat,
+        deadline_ms: None,
+    });
+
+    let seats = state
+        .seats
+        .iter()
+        .filter(|slot| slot.name.is_some())
+        .map(|slot| {
+            let row = hand.and_then(|hand| row_for(hand, slot.seat));
+            let hole = if reveal {
+                row.and_then(|row| row.hole).map(card_strings)
+            } else {
+                None
+            };
+            SeatView {
+                seat: slot.seat,
+                name: slot.name.clone().unwrap_or_default(),
+                stack: row.map_or(slot.stack, |row| row.stack),
+                bet: row.map_or(0, |row| row.bet),
+                status: row.map_or_else(|| slot_status(slot), |row| row.status),
+                last_action: row.and_then(|row| row.last_action.clone()),
+                hole,
+            }
+        })
+        .collect();
+
+    let you = match observer {
+        Observer::Player(seat) => state
+            .seats
+            .iter()
+            .find(|slot| slot.seat == *seat && slot.name.is_some())
+            .map(|slot| {
+                let row = hand.and_then(|hand| row_for(hand, slot.seat));
+                let legal_actions = hand
+                    .filter(|hand| hand.phase == Phase::Betting && row.is_some())
+                    .map(|hand| state.engine.legal_actions(hand, slot.seat));
+                You {
+                    seat: slot.seat,
+                    name: slot.name.clone().unwrap_or_default(),
+                    stack: row.map_or(slot.stack, |row| row.stack),
+                    hole: row.and_then(|row| row.hole).map(card_strings),
+                    bet_this_street: row.map_or(0, |row| row.bet),
+                    status: row.map_or_else(|| slot_status(slot), |row| row.status),
+                    legal_actions,
+                }
+            }),
+        _ => None,
+    };
+
+    ProjectedSnapshot(Snapshot {
+        schema: "poker.snapshot/1".to_owned(),
+        seq: state.log.last_seq(),
+        revealed: reveal,
+        table: state.id.clone(),
+        hand: state.hand_number,
+        street: hand.map_or(Street::Preflop, |hand| hand.street),
+        board,
+        pots,
+        button,
+        blinds: Blinds {
+            sb: state.options.sb,
+            bb: state.options.bb,
+            ante: state.options.ante,
+        },
+        current_bet,
+        min_raise_to,
+        turn,
+        you,
+        seats,
+        history: history_for(state),
+        events: recent_events(observer, state),
+    })
+}
+
+/// Build the public `poker.status/1` digest.
+pub fn view_status(state: &TableState) -> Status {
+    let hand = state.hand.as_ref();
+    let positions = position_labels(state);
+    let seats = state
+        .seats
+        .iter()
+        .filter(|slot| slot.name.is_some())
+        .map(|slot| {
+            let row = hand.and_then(|hand| row_for(hand, slot.seat));
+            StatusSeat {
+                seat: slot.seat,
+                name: slot.name.clone().unwrap_or_default(),
+                stack: row.map_or(slot.stack, |row| row.stack),
+                bet: row.map_or(0, |row| row.bet),
+                position: positions.get(&slot.seat).cloned().unwrap_or_default(),
+                status: row.map_or_else(|| slot_status(slot), |row| row.status),
+                last_action: row.and_then(|row| row.last_action.clone()),
+            }
+        })
+        .collect();
+
+    Status {
+        schema: "poker.status/1".to_owned(),
+        seq: state.log.last_seq(),
+        table: state.id.clone(),
+        hand: state.hand_number,
+        street: hand.map_or(Street::Preflop, |hand| hand.street),
+        turn: hand.and_then(|hand| hand.turn),
+        seats,
+    }
+}
+
+/// Build one row of the server-wide `tables` listing.
+pub fn table_summary(state: &TableState) -> TableSummary {
+    TableSummary {
+        id: state.id.clone(),
+        seats: state.options.seats,
+        occupied: state
+            .seats
+            .iter()
+            .filter(|slot| slot.name.is_some())
+            .count(),
+        state: state.lifecycle,
+        turn: state.hand.as_ref().and_then(|hand| hand.turn),
+    }
+}
+
+fn row_for(hand: &crate::engine::Hand, seat: Seat) -> Option<&crate::engine::SeatHand> {
+    hand.seats.iter().find(|row| row.seat == seat)
+}
+
+fn card_strings(hole: [Card; 2]) -> Vec<String> {
+    vec![hole[0].display(), hole[1].display()]
+}
+
+fn slot_status(slot: &SeatSlot) -> SeatStatus {
+    if slot.sitting_out {
+        SeatStatus::SittingOut
+    } else {
+        SeatStatus::Active
+    }
+}
+
+/// Actions from the current hand, i.e. everything after the latest
+/// `hand.begin`.
+fn history_for(state: &TableState) -> Vec<ActionRecord> {
+    let mut history = Vec::new();
+    for event in state.log.public_events() {
+        match &event.body {
+            EventBody::HandBegin { .. } => history.clear(),
+            EventBody::Action {
+                seat,
+                street,
+                action,
+                amount,
+            } => history.push(ActionRecord {
+                street: *street,
+                seat: *seat,
+                action: action.clone(),
+                amount: *amount,
+            }),
+            _ => {}
+        }
+    }
+    history
+}
+
+/// The most recent log window, redacted for one observer.
+fn recent_events(observer: &Observer, state: &TableState) -> Vec<ProjectedEvent> {
+    let since = state.log.last_seq().saturating_sub(20);
+    state.log.projected_since(observer, since)
+}
+
+/// Position labels keyed by seat, clockwise from the button.
+fn position_labels(state: &TableState) -> BTreeMap<Seat, String> {
+    let hand = state.hand.as_ref();
+    let (button, count) = hand.map_or((state.options.button, state.options.seats), |hand| {
+        (hand.button, hand.seats.len())
+    });
+    let participants: Vec<Seat> = match hand {
+        Some(hand) => hand
+            .seats
+            .iter()
+            .filter(|row| row.status != SeatStatus::SittingOut)
+            .map(|row| row.seat)
+            .collect(),
+        None => state.active_seats(),
+    };
+
+    let start = button.saturating_sub(1) % count.max(1);
+    let ordered: Vec<Seat> = (0..count)
+        .map(|offset| (start + offset) % count + 1)
+        .filter(|seat| participants.contains(seat))
+        .collect();
+    let total = ordered.len();
+
+    ordered
+        .into_iter()
+        .enumerate()
+        .map(|(index, seat)| (seat, position_label(index, total)))
+        .collect()
+}
+
+fn position_label(index: usize, total: usize) -> String {
+    match index {
+        0 => "BTN".to_owned(),
+        1 if total == 2 => "BB".to_owned(),
+        1 => "SB".to_owned(),
+        2 => "BB".to_owned(),
+        index => {
+            let labels: &[&str] = match total.saturating_sub(3) {
+                1 => &["UTG"],
+                2 => &["UTG", "CO"],
+                3 => &["UTG", "HJ", "CO"],
+                4 => &["UTG", "UTG+1", "HJ", "CO"],
+                5 => &["UTG", "UTG+1", "MP", "HJ", "CO"],
+                6 => &["UTG", "UTG+1", "MP", "MP+1", "HJ", "CO"],
+                _ => &["UTG", "UTG+1", "UTG+2", "MP", "MP+1", "HJ", "CO"],
+            };
+            labels
+                .get(index.saturating_sub(3))
+                .copied()
+                .unwrap_or("CO")
+                .to_owned()
+        }
+    }
 }
 
 #[cfg(test)]

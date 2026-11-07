@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::engine::EngineEvent;
+use crate::views::ProjectedEvent;
+
 pub use crate::errors::{ErrorBody, ErrorCode};
 
 /// Protocol version carried by every envelope.
@@ -196,6 +198,134 @@ pub struct LegalActions {
 pub struct RaiseRange {
     pub min: u64,
     pub max: u64,
+}
+
+// ---------------------------------------------------------------------------
+// Perspective-scoped views
+// ---------------------------------------------------------------------------
+
+/// One action in the current hand's history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionRecord {
+    pub street: Street,
+    pub seat: Seat,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<u64>,
+}
+
+/// The calling player's private seat view.
+///
+/// `hole` and `legal_actions` are omitted when absent so a redacted projection
+/// never carries an empty or `null` card field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct You {
+    pub seat: Seat,
+    pub name: String,
+    pub stack: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hole: Option<Vec<String>>,
+    pub bet_this_street: u64,
+    pub status: SeatStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legal_actions: Option<LegalActions>,
+}
+
+/// Public per-seat snapshot data.
+///
+/// `hole` is present only for admin `snapshot --reveal`; it is omitted
+/// entirely otherwise.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatView {
+    pub seat: Seat,
+    pub name: String,
+    pub stack: u64,
+    pub bet: u64,
+    pub status: SeatStatus,
+    pub last_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hole: Option<Vec<String>>,
+}
+
+/// A perspective-scoped snapshot of one table.
+///
+/// Deliberately not `Serialize`: the only way a snapshot becomes bytes is
+/// [`crate::views::view_for`], which returns a
+/// [`crate::views::ProjectedSnapshot`].
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Snapshot {
+    pub schema: String,
+    pub seq: u64,
+    pub revealed: bool,
+    pub table: TableId,
+    pub hand: HandNumber,
+    pub street: Street,
+    pub board: Vec<String>,
+    pub pots: Pots,
+    pub button: Seat,
+    pub blinds: Blinds,
+    pub current_bet: u64,
+    pub min_raise_to: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Turn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub you: Option<You>,
+    pub seats: Vec<SeatView>,
+    pub history: Vec<ActionRecord>,
+    pub events: Vec<ProjectedEvent>,
+}
+
+/// Public seat digest entry with table position.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusSeat {
+    pub seat: Seat,
+    pub name: String,
+    pub stack: u64,
+    pub bet: u64,
+    pub position: String,
+    pub status: SeatStatus,
+    pub last_action: Option<String>,
+}
+
+/// The public, always-safe digest of one table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    pub schema: String,
+    pub seq: u64,
+    pub table: TableId,
+    pub hand: HandNumber,
+    pub street: Street,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Seat>,
+    pub seats: Vec<StatusSeat>,
+}
+
+/// One table in the server-wide `tables` listing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableSummary {
+    pub id: TableId,
+    pub seats: usize,
+    pub occupied: usize,
+    pub state: Lifecycle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Seat>,
+}
+
+/// The `poker.tables/1` listing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tables {
+    pub schema: String,
+    pub tables: Vec<TableSummary>,
+}
+
+impl Tables {
+    /// Wrap summaries in the versioned `poker.tables/1` envelope.
+    pub fn new(tables: Vec<TableSummary>) -> Self {
+        Self {
+            schema: "poker.tables/1".to_owned(),
+            tables,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
