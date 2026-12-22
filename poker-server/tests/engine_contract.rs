@@ -94,6 +94,23 @@ fn same_seed_is_deterministic_and_different_seed_differs() {
 }
 
 #[test]
+fn raise_by_is_relative_to_the_current_bet() {
+    let t = FixtureEngine.new_hand(&params(vec![1000, 1000, 1000]), 7);
+    // 3-handed, button seat 1: seat 2 is SB (5), seat 3 is BB (10), seat 1 is UTG.
+    let t = FixtureEngine
+        .apply(&t.hand, 1, Action::raise_to(30))
+        .unwrap();
+    // Seat 2 has 5 in. Raising "by 20" over the current bet of 30 is a raise to 50,
+    // not 5 + 20 = 25.
+    let t = FixtureEngine
+        .apply(&t.hand, 2, Action::raise_by(20))
+        .unwrap();
+    assert_eq!(t.hand.current_bet, 50);
+    assert_eq!(t.hand.seats[1].bet, 50);
+    assert_eq!(t.hand.min_raise_to, 70);
+}
+
+#[test]
 fn apply_out_of_turn_and_after_complete_error() {
     let t = FixtureEngine.new_hand(&params(vec![1000, 1000]), 5);
     assert!(matches!(

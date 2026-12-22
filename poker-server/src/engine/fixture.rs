@@ -259,7 +259,8 @@ impl Engine for FixtureEngine {
                         ))
                     }
                     (Some(to), None) => to,
-                    (None, Some(by)) => bet.saturating_add(by),
+                    // `--by N` raises the current bet by N (CLI spec §4.3).
+                    (None, Some(by)) => current_bet.saturating_add(by),
                     (None, None) => {
                         return Err(EngineError::IllegalAction(
                             "raise requires 'to' or 'by'".to_owned(),
