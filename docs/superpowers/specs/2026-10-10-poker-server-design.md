@@ -125,7 +125,7 @@ calls:
 new_hand(params, seed)        -> Transition            // hand + begin/blind/deal events
 legal_actions(&Hand, seat)    -> LegalActions
 apply(&Hand, seat, action)    -> Result<Transition, EngineError>
-fold(&Hand, seat)             -> Transition            // forced fold seam (leave)
+fold(&Hand, seat)             -> Result<Transition, EngineError>  // forced fold seam (leave)
 auto_advance(&Hand)           -> Transition            // betting round closed
 step(&Hand)                   -> Transition            // one manual transition
 equity(input, iters, seed, exact) -> Equity
@@ -140,7 +140,9 @@ equity(input, iters, seed, exact) -> Equity
 - `leave` uses the forced `fold(hand, seat)` seam, which ignores turn order and
   folds that seat; it does not advance or consume another seat's turn. The
   resulting `action` (and possible `hand.complete`) events still come from the
-  engine.
+  engine. It is fallible: it returns `EngineError` when the seat cannot fold
+  (unknown seat, already folded, hand complete) rather than silently no-opping.
+  (v1 clarification: the forced-fold seam shares `apply`'s error type.)
 - The server reads exactly this **hand view** from `Hand`:
   `street`, `board`, `pots`, `button`, `current_bet`, `min_raise_to`, `turn`,
   and per seat `stack`, `bet`, `status`, `hole`, `last_action`, `acted`. It
