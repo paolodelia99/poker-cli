@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::events::Event;
 use crate::protocol::{HandNumber, Seat, TableId};
+use crate::views::ProjectedEvent;
 
 /// Schema tag of a persisted hand document.
 pub const HAND_SCHEMA: &str = "poker.hand/1";
@@ -23,7 +23,7 @@ pub struct HandDocument {
     pub table: TableId,
     pub hand: HandNumber,
     pub params: DocumentParams,
-    pub events: Vec<Event>,
+    pub events: Vec<ProjectedEvent>,
 }
 
 /// Table and hand parameters embedded in a hand document.
