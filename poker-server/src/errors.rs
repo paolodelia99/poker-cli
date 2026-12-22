@@ -45,6 +45,12 @@ impl ErrorCode {
             Self::WaitTimeout => 14,
         }
     }
+
+    /// Failures the client can fix and retry from the error body alone
+    /// (server spec §9.2).
+    pub const fn is_correctable(self) -> bool {
+        matches!(self, Self::NotYourTurn | Self::IllegalAction | Self::Stale)
+    }
 }
 
 /// The `error` object of a failed response.
@@ -66,6 +72,9 @@ pub struct ErrorBody {
 
 impl ErrorBody {
     /// Construct an error with no correction context.
+    ///
+    /// Do not use for `not_your_turn`, `illegal_action`, or `stale`; use
+    /// [`Self::correctable`] so the retry context is attached.
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -73,6 +82,25 @@ impl ErrorBody {
             turn: None,
             legal_actions: None,
             seq: None,
+        }
+    }
+
+    /// A correctable failure: always carries `seq`, plus `turn` and
+    /// `legal_actions` whenever the table has a hand in progress.
+    pub fn correctable(
+        code: ErrorCode,
+        message: impl Into<String>,
+        seq: u64,
+        turn: Option<Turn>,
+        legal_actions: Option<LegalActions>,
+    ) -> Self {
+        debug_assert!(code.is_correctable(), "{code:?} is not a correctable class");
+        Self {
+            code,
+            message: message.into(),
+            turn,
+            legal_actions,
+            seq: Some(seq),
         }
     }
 

@@ -3,8 +3,13 @@
 //! These tests pin the shape and fixture behavior the server codes against
 //! until `poker-core`'s hand machine lands.
 
-use poker_server::engine::{Action, Engine, EngineError, FixtureEngine, HandParams, Phase};
-use poker_server::protocol::{EventBody, LegalActions, RaiseRange, SeatStatus, Street};
+use poker_server::engine::{
+    correctable_error, Action, Engine, EngineError, FixtureEngine, HandParams, Phase,
+};
+use poker_server::errors::ErrorCode;
+use poker_server::protocol::{
+    EventBody, LegalActions, RaiseRange, Response, SeatStatus, Street, Turn,
+};
 
 fn params(stacks: Vec<u64>) -> HandParams {
     HandParams {
@@ -122,4 +127,30 @@ fn apply_out_of_turn_and_after_complete_error() {
         FixtureEngine.apply(&t.hand, 2, Action::check()),
         Err(EngineError::Complete)
     ));
+}
+
+#[test]
+fn illegal_action_carries_fresh_turn_and_legal_actions() {
+    let t = FixtureEngine.new_hand(&params(vec![1000, 1000]), 7);
+    let err = FixtureEngine
+        .apply(&t.hand, 1, Action::raise_to(15))
+        .unwrap_err();
+    let body = correctable_error(&FixtureEngine, &t.hand, 1, err, Some(60_000), 9);
+
+    assert_eq!(body.code, ErrorCode::IllegalAction);
+    assert_eq!(body.seq, Some(9));
+    assert_eq!(
+        body.turn,
+        Some(Turn {
+            seat: 1,
+            deadline_ms: Some(60_000)
+        })
+    );
+    assert_eq!(
+        body.legal_actions,
+        Some(FixtureEngine.legal_actions(&t.hand, 1))
+    );
+
+    let json = serde_json::to_value(Response::err(Some("r-1"), body)).unwrap();
+    assert_eq!(json["error"]["legal_actions"]["raise"]["min"], 20);
 }

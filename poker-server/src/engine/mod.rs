@@ -11,7 +11,8 @@ use std::fmt;
 use poker_core::Card;
 use serde_json::Value;
 
-use crate::protocol::{ErrorBody, LegalActions, Pots, SeatStatus, Street};
+use crate::errors::ErrorCode;
+use crate::protocol::{ErrorBody, LegalActions, Pots, SeatStatus, Street, Turn};
 
 pub mod fixture;
 
@@ -203,4 +204,33 @@ pub trait Engine: Send + Sync + 'static {
     fn fold(&self, hand: &Hand, seat: Seat) -> Result<Transition, EngineError>;
     fn auto_advance(&self, hand: &Hand) -> Transition;
     fn step(&self, hand: &Hand) -> Transition;
+}
+
+/// Map an engine refusal onto a correctable wire error (server spec §9.2).
+///
+/// `deadline_ms` is the remaining turn clock for the seat on turn, `None` when
+/// no clock is armed (Task 9 owns it; until then it renders `null`).
+pub fn correctable_error(
+    engine: &dyn Engine,
+    hand: &Hand,
+    seat: Seat,
+    err: EngineError,
+    deadline_ms: Option<u64>,
+    seq: u64,
+) -> ErrorBody {
+    let (code, has_menu) = match &err {
+        EngineError::NotYourTurn { .. } => (ErrorCode::NotYourTurn, true),
+        EngineError::IllegalAction(_) => (ErrorCode::IllegalAction, true),
+        // Provisional ruling: "hand is complete" is not `table_finished`.
+        // Treating it as `not_your_turn` with `turn: null` is the least-wrong
+        // option until the spec says otherwise.
+        EngineError::Complete => (ErrorCode::NotYourTurn, false),
+    };
+    ErrorBody::correctable(
+        code,
+        err.to_string(),
+        seq,
+        hand.turn.map(|seat| Turn { seat, deadline_ms }),
+        has_menu.then(|| engine.legal_actions(hand, seat)),
+    )
 }
