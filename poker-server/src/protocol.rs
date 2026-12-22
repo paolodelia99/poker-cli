@@ -259,6 +259,7 @@ pub enum EventBody {
         bb: u64,
         ante: u64,
         button: Seat,
+        #[serde(deserialize_with = "deserialize_seat_stacks")]
         stacks: BTreeMap<Seat, u64>,
         flow: Flow,
     },
@@ -279,6 +280,7 @@ pub enum EventBody {
         hand: HandNumber,
         button: Seat,
         seats: Vec<SeatStack>,
+        #[serde(deserialize_with = "deserialize_seat_stacks")]
         stacks: BTreeMap<Seat, u64>,
     },
     #[serde(rename = "blinds.posted")]
@@ -326,8 +328,30 @@ pub enum EventBody {
     HandComplete {
         hand: HandNumber,
         winners: Vec<Winner>,
+        #[serde(deserialize_with = "deserialize_seat_stacks")]
         stacks: BTreeMap<Seat, u64>,
     },
     #[serde(rename = "table.finished")]
     TableFinished { reason: FinishReason },
+}
+
+/// Deserialize a seat-keyed stack map from an object with string keys.
+///
+/// JSON object keys are always strings, and the `#[serde(flatten)]` event
+/// envelope buffers map keys as strings. Without this, `BTreeMap<Seat, u64>`
+/// fails on both paths with `invalid type: string, expected usize`.
+fn deserialize_seat_stacks<'de, D>(deserializer: D) -> Result<BTreeMap<Seat, u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+
+    BTreeMap::<String, u64>::deserialize(deserializer)?
+        .into_iter()
+        .map(|(seat, stack)| {
+            seat.parse::<Seat>()
+                .map(|seat| (seat, stack))
+                .map_err(D::Error::custom)
+        })
+        .collect()
 }

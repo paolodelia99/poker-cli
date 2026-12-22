@@ -1,5 +1,7 @@
-use poker_server::events::{EventLog, EVENT_SCHEMA};
-use poker_server::protocol::{EventBody, Pots, Reveal, Winner};
+use std::collections::BTreeMap;
+
+use poker_server::events::{Event, EventLog, EVENT_SCHEMA};
+use poker_server::protocol::{EventBody, Flow, Pots, Reveal, Winner};
 use poker_server::views::{self, Observer};
 use serde_json::json;
 
@@ -97,6 +99,56 @@ fn projected_log_hides_other_seats_hole_cards() {
     let bytes = serde_json::to_string(&mine).unwrap();
     assert_eq!(mine.len(), 3);
     assert_eq!(bytes.matches(r#""hole":["Qs","Qh"]"#).count(), 1);
+}
+
+#[test]
+fn projected_events_with_seat_keyed_stacks_round_trip() {
+    let stacks: BTreeMap<usize, u64> = [(1, 1000), (2, 950)].into_iter().collect();
+    let mut log = EventLog::new();
+    log.append(EventBody::TableCreated {
+        seats: 2,
+        sb: 5,
+        bb: 10,
+        ante: 0,
+        button: 1,
+        stacks: stacks.clone(),
+        flow: Flow::Auto,
+    });
+    log.append(EventBody::HandComplete {
+        hand: 1,
+        winners: vec![Winner {
+            seat: 1,
+            amount: 50,
+        }],
+        stacks,
+    });
+
+    let events = log.projected_since(&Observer::Anonymous, 0);
+    let bytes = serde_json::to_string(&events).unwrap();
+    let back: Vec<views::ProjectedEvent> = serde_json::from_str(&bytes).unwrap();
+    assert_eq!(events, back, "round trip failed: {bytes}");
+}
+
+#[test]
+fn event_envelope_with_seat_keyed_stacks_deserializes() {
+    let event: Event = serde_json::from_str(
+        r#"{"schema":"poker.event/1","seq":7,"type":"hand.complete","hand":1,
+            "winners":[{"seat":1,"amount":50}],"stacks":{"1":1000,"2":950}}"#,
+    )
+    .unwrap();
+    assert_eq!(event.schema, EVENT_SCHEMA);
+    assert_eq!(event.seq, 7);
+    assert_eq!(
+        event.body,
+        EventBody::HandComplete {
+            hand: 1,
+            winners: vec![Winner {
+                seat: 1,
+                amount: 50
+            }],
+            stacks: [(1, 1000), (2, 950)].into_iter().collect(),
+        }
+    );
 }
 
 #[test]
