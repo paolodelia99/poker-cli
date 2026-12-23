@@ -58,7 +58,7 @@ impl Engine for FixtureEngine {
             },
             button: params.button,
             current_bet: 0,
-            min_raise_to: params.bb.saturating_mul(2),
+            min_raise_to: 0,
             turn: None,
             phase: Phase::Betting,
             bb: params.bb,

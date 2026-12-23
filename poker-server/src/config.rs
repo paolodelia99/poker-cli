@@ -11,8 +11,6 @@ pub struct Config {
     pub log: Option<PathBuf>,
     /// Directory that receives public hand documents.
     pub history_dir: PathBuf,
-    /// Capacity of the per-table broadcast channel.
-    pub broadcast_capacity: usize,
 }
 
 impl Config {
@@ -22,7 +20,6 @@ impl Config {
             socket: socket.into(),
             log: None,
             history_dir: PathBuf::from(".poker/history"),
-            broadcast_capacity: 256,
         }
     }
 }
