@@ -321,7 +321,8 @@ impl From<&EventBody> for WireEventBody {
 ///
 /// The only lossless event type that implements `Serialize`: it preserves the
 /// observer's own hole cards and strips everyone else's. Deserialization is
-/// lossless too, so a player's own projection round-trips through history.
+/// lossless for its observer over the wire; persistence uses [`PublicEvent`],
+/// which strips hole cards.
 #[derive(Clone, PartialEq)]
 pub struct ProjectedEvent {
     schema: String,
@@ -408,16 +409,40 @@ pub fn event_for(observer: &Observer, event: &Event) -> ProjectedEvent {
     // Exhaustive destructure: adding a field to `Event` fails here.
     let Event { schema, seq, body } = event;
     let mut wire = WireEventBody::from(body);
-    if let WireEventBody::CardsDealt { seat, hole, .. } = &mut wire {
-        let owns = matches!(observer, Observer::Player(player) if *seat == Some(*player));
-        if !owns {
-            *hole = None;
-        }
-    }
+    strip_private_holes(observer, &mut wire);
     ProjectedEvent {
         schema: schema.clone(),
         seq: *seq,
         body: wire,
+    }
+}
+
+/// Strip private hole cards from `body` unless `observer` owns the deal.
+///
+/// The match is exhaustive over [`WireEventBody`], so a future variant that
+/// carries private cards must state its stripping rule here rather than
+/// silently bypassing redaction.
+fn strip_private_holes(observer: &Observer, body: &mut WireEventBody) {
+    match body {
+        WireEventBody::CardsDealt { seat, hole, .. } => {
+            let owns = matches!(observer, Observer::Player(player) if *seat == Some(*player));
+            if !owns {
+                *hole = None;
+            }
+        }
+        WireEventBody::TableCreated { .. }
+        | WireEventBody::SeatJoined { .. }
+        | WireEventBody::SeatLeft { .. }
+        | WireEventBody::SeatSatOut { .. }
+        | WireEventBody::SeatSatIn { .. }
+        | WireEventBody::HandBegin { .. }
+        | WireEventBody::BlindsPosted { .. }
+        | WireEventBody::Action { .. }
+        | WireEventBody::StreetAdvanced { .. }
+        | WireEventBody::Timeout { .. }
+        | WireEventBody::Showdown { .. }
+        | WireEventBody::HandComplete { .. }
+        | WireEventBody::TableFinished { .. } => {}
     }
 }
 
@@ -463,9 +488,7 @@ pub fn public_event_for(event: &Event) -> PublicEvent {
 /// Strip hole cards from an existing projection for history/replay.
 pub fn public_event_from_projected(event: &ProjectedEvent) -> PublicEvent {
     let mut projected = event.clone();
-    if let WireEventBody::CardsDealt { hole, .. } = &mut projected.body {
-        *hole = None;
-    }
+    strip_private_holes(&Observer::Anonymous, &mut projected.body);
     PublicEvent(projected)
 }
 

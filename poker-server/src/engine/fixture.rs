@@ -183,6 +183,9 @@ impl Engine for FixtureEngine {
             raise: None,
             all_in: 0,
         };
+        if hand.phase != Phase::Betting || hand.turn != Some(seat) {
+            return empty;
+        }
         let Some(player) = hand.seats.iter().find(|player| player.seat == seat) else {
             return empty;
         };

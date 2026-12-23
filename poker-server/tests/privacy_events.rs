@@ -66,7 +66,7 @@ fn owner_sees_hole_cards() {
 }
 
 #[test]
-fn non_owner_spectator_and_admin_without_reveal_lose_the_hole_field() {
+fn non_owner_and_admin_even_with_reveal_lose_the_hole_field() {
     for observer in [
         Observer::Anonymous,
         Observer::Spectator,
@@ -208,17 +208,18 @@ fn debug_output_redacts_hole_cards() {
         .collect();
     assert!(!dealt.is_empty());
 
-    let outputs = [
-        format!("{:?}", t.hand),
-        format!("{:?}", t),
-        format!("{:?}", t.events),
-    ];
-    for output in &outputs {
+    let hand_dbg = format!("{:?}", t.hand);
+    let transition_dbg = format!("{:?}", t);
+    let events_dbg = format!("{:?}", t.events);
+    let outputs = [&hand_dbg, &transition_dbg, &events_dbg];
+    for output in outputs {
         for card in &dealt {
             assert!(!output.contains(card.as_str()), "leaked {card}: {output}");
         }
         assert!(!output.contains("hole: Some"), "{output}");
+        assert!(output.contains("hole: <redacted>"), "{output}");
     }
+    assert!(hand_dbg.contains("remaining: <redacted>"), "{hand_dbg}");
 
     let mut log = EventLog::new();
     for event in t.events {
@@ -228,6 +229,8 @@ fn debug_output_redacts_hole_cards() {
     for card in &dealt {
         assert!(!log_dbg.contains(card.as_str()), "leaked {card}: {log_dbg}");
     }
+    assert!(!log_dbg.contains("hole: Some"), "{log_dbg}");
+    assert!(log_dbg.contains("hole: <redacted>"), "{log_dbg}");
 }
 
 #[test]
@@ -236,6 +239,7 @@ fn deserialized_projection_drops_hole_cards() {
         r#"{"schema":"poker.event/1","seq":4,"type":"cards.dealt","seat":2,"hole":["Qs","Qh"]}"#,
     )
     .unwrap();
+    assert_eq!(views::ProjectedEvent::from(&projected).seq(), 4);
     let bytes = serde_json::to_string(&projected).unwrap();
     assert!(
         !bytes.contains("Qs"),
@@ -422,6 +426,22 @@ fn adversarial_observer_matrix_never_leaks_seat_one_cards() {
                 );
             }
         }
+        // Debug output is not JSON: check raw card strings and the redaction
+        // marker directly rather than through JSON-quoted tokens.
+        for card in &secret {
+            assert!(
+                !debug.contains(card.as_str()),
+                "{observer:?} debug leaked {card}: {debug}"
+            );
+        }
+        assert!(
+            !debug.contains("hole: Some"),
+            "{observer:?} debug printed hole: {debug}"
+        );
+        assert!(
+            debug.contains("hole: <redacted>"),
+            "{observer:?} debug missing redaction marker: {debug}"
+        );
         // Only the seat-2 player sees any hole field on the observer-scoped paths.
         if observer != Observer::Player(2) {
             assert!(

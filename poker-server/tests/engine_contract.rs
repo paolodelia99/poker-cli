@@ -172,6 +172,25 @@ fn legal_actions_is_empty_for_non_actable_seats() {
     assert_eq!(FixtureEngine.legal_actions(&t.hand, 1), empty);
     assert_eq!(FixtureEngine.legal_actions(&t.hand, 99), empty);
 
+    // Off-turn Active seat: in a fresh 3-handed hand seat 1 is on turn, so
+    // Active seats 2 and 3 have no menu until the turn reaches them.
+    let fresh = FixtureEngine.new_hand(&params(vec![1000, 1000, 1000]), 7);
+    assert_eq!(fresh.hand.turn, Some(1));
+    assert_eq!(fresh.hand.seats[1].status, SeatStatus::Active);
+    assert_eq!(fresh.hand.seats[2].status, SeatStatus::Active);
+    assert_eq!(FixtureEngine.legal_actions(&fresh.hand, 2), empty);
+    assert_eq!(FixtureEngine.legal_actions(&fresh.hand, 3), empty);
+
+    // Active winner after a fold-completed hand: the hand is over, so even the
+    // still-Active winner has no live betting menu.
+    let complete = FixtureEngine.new_hand(&params(vec![1000, 1000]), 7);
+    let complete = FixtureEngine
+        .apply(&complete.hand, 1, Action::fold())
+        .unwrap();
+    assert_eq!(complete.phase, Phase::Complete);
+    assert_eq!(complete.hand.seats[1].status, SeatStatus::Active);
+    assert_eq!(FixtureEngine.legal_actions(&complete.hand, 2), empty);
+
     // All-in seat: seat 1 shoves and has no chips left.
     let all_in = FixtureEngine.new_hand(&params(vec![1000, 1000]), 7);
     let all_in = FixtureEngine
