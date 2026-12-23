@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use poker_server::events::{EventLog, EVENT_SCHEMA};
-use poker_server::protocol::{EventBody, Flow, Pots, Reveal, Winner};
-use poker_server::views::{self, Observer};
+use poker_server::protocol::{EventBody, Flow, Pots, Response, Reveal, Winner};
+use poker_server::views::{self, Observer, ProjectedEvent};
 use serde_json::json;
 
 fn deal_body(seat: usize) -> EventBody {
@@ -309,4 +309,129 @@ fn hand_document_never_serializes_hole_cards() {
     assert!(!bytes.contains("Qs"), "hand document leaked: {bytes}");
     let back: HandDocument = serde_json::from_str(&bytes).unwrap();
     assert_eq!(doc, back);
+}
+
+#[test]
+fn adversarial_observer_matrix_never_leaks_seat_one_cards() {
+    use poker_server::engine::{
+        correctable_error, Action, Engine, EngineEvent, FixtureEngine, HandParams,
+    };
+    use poker_server::persistence::{DocumentParams, HandDocument, HAND_SCHEMA};
+
+    let params = HandParams {
+        hand: 1,
+        seats: 2,
+        sb: 5,
+        bb: 10,
+        ante: 0,
+        button: 1,
+        stacks: vec![1000, 1000],
+    };
+    let t = FixtureEngine.new_hand(&params, 42);
+    let secret: Vec<String> = t
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::CardsDealt {
+                seat: Some(1),
+                hole: Some(cards),
+                ..
+            } => Some(cards.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(secret.len(), 2, "fixture did not deal seat 1");
+
+    let mut log = EventLog::new();
+    for event in t.events {
+        log.append(EventBody::from(event));
+    }
+
+    // Seat 2 is the attacker: a valid seat-2 token asks for everything. The
+    // remaining rows are every other observer kind the server can build.
+    for observer in [
+        Observer::Player(2),
+        Observer::Spectator,
+        Observer::Anonymous,
+        Observer::Admin { reveal: false },
+        Observer::Admin { reveal: true },
+    ] {
+        let live = serde_json::to_string(&log.projected_since(&observer, 0)).unwrap();
+        let catch_up =
+            serde_json::to_string(&log.projected_since_bounded(&observer, 0, 100)).unwrap();
+        let public: Vec<views::PublicEvent> = log
+            .projected_since(&observer, 0)
+            .iter()
+            .map(views::public_event_from_projected)
+            .collect();
+        let replay =
+            serde_json::to_string(&public.iter().map(ProjectedEvent::from).collect::<Vec<_>>())
+                .unwrap();
+        let doc = serde_json::to_string(&HandDocument {
+            schema: HAND_SCHEMA.to_owned(),
+            table: "hero".into(),
+            hand: 1,
+            params: DocumentParams {
+                seats: 2,
+                sb: 5,
+                bb: 10,
+                ante: 0,
+                button: 1,
+                stacks: [(1, 1000), (2, 1000)].into_iter().collect(),
+            },
+            events: public,
+        })
+        .unwrap();
+        // Seat 2 acts out of turn (seat 1 is on turn heads-up), so the server
+        // builds a correctable error for the attacker.
+        let err = FixtureEngine.apply(&t.hand, 2, Action::call()).unwrap_err();
+        let error_body = serde_json::to_string(&Response::err(
+            Some("r-1"),
+            correctable_error(&FixtureEngine, &t.hand, 2, err, None, 1),
+        ))
+        .unwrap();
+        let debug = format!("{:?}", log);
+
+        // Observer-scoped paths: seat 2 may see its own hole, never seat 1's.
+        for (path, bytes) in [("live", &live), ("catch_up", &catch_up)] {
+            for card in &secret {
+                let token = format!("\"{card}\"");
+                assert!(
+                    !bytes.contains(&token),
+                    "{observer:?} {path} leaked {card}: {bytes}"
+                );
+            }
+        }
+        // Public paths: no hole field and no seat-1 card for anyone.
+        for (path, bytes) in [
+            ("replay", &replay),
+            ("document", &doc),
+            ("error", &error_body),
+            ("debug", &debug),
+        ] {
+            assert!(
+                !bytes.contains("\"hole\""),
+                "{observer:?} {path} leaked hole: {bytes}"
+            );
+            for card in &secret {
+                let token = format!("\"{card}\"");
+                assert!(
+                    !bytes.contains(&token),
+                    "{observer:?} {path} leaked {card}: {bytes}"
+                );
+            }
+        }
+        // Only the seat-2 player sees any hole field on the observer-scoped paths.
+        if observer != Observer::Player(2) {
+            assert!(
+                !live.contains("\"hole\""),
+                "{observer:?} live leaked hole: {live}"
+            );
+            assert!(
+                !catch_up.contains("\"hole\""),
+                "{observer:?} catch_up leaked hole: {catch_up}"
+            );
+        }
+    }
 }
