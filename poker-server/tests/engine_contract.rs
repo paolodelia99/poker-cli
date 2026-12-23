@@ -262,6 +262,66 @@ fn short_big_blind_sets_current_bet_to_actual_posted_blind() {
 }
 
 #[test]
+fn step_terminates_when_one_actable_seat_posts_both_blinds() {
+    let t = FixtureEngine.new_hand(
+        &HandParams {
+            hand: 1,
+            seats: 2,
+            sb: 5,
+            bb: 10,
+            ante: 10,
+            button: 1,
+            stacks: vec![1000, 10],
+        },
+        7,
+    );
+    assert_eq!(t.hand.seats[1].status, SeatStatus::AllIn);
+    assert_eq!(t.hand.seats[0].bet, 15);
+    assert_eq!(t.hand.current_bet, 10);
+
+    let hand = t.hand.clone();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(FixtureEngine.step(&hand));
+    });
+    let next = receiver
+        .recv_timeout(std::time::Duration::from_millis(250))
+        .expect("step must terminate on the lone-actable-seat blind fallback");
+    assert!(!next.events.is_empty());
+    assert_eq!(next.hand.street, Street::Flop);
+}
+
+#[test]
+fn blinds_skip_seats_that_are_all_in_after_antes() {
+    let t = FixtureEngine.new_hand(
+        &HandParams {
+            hand: 1,
+            seats: 4,
+            sb: 5,
+            bb: 10,
+            ante: 10,
+            button: 1,
+            stacks: vec![1000, 10, 1000, 1000],
+        },
+        7,
+    );
+    assert_eq!(t.hand.seats[1].status, SeatStatus::AllIn);
+    let blinds = t
+        .events
+        .iter()
+        .find_map(|event| match event {
+            EngineEvent::BlindsPosted { sb, bb, .. } => Some((*sb, *bb)),
+            _ => None,
+        })
+        .expect("new_hand emits blinds.posted");
+    assert_eq!(blinds.0.seat, 3);
+    assert_eq!(blinds.0.amount, 5);
+    assert_eq!(blinds.1.seat, 4);
+    assert_eq!(blinds.1.amount, 10);
+    assert_eq!(t.hand.current_bet, 10);
+}
+
+#[test]
 fn hand_is_constructible_from_outside_the_engine_module() {
     let state = EngineState::fixture(10, Vec::new());
     let hand = Hand::new(

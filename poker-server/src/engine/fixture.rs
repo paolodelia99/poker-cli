@@ -448,8 +448,13 @@ impl Engine for FixtureEngine {
     fn step(&self, hand: &Hand) -> Transition {
         let mut next = hand.clone();
         let mut events = Vec::new();
+        let mut resolved = Vec::new();
 
         while let Some(seat) = next.turn {
+            if resolved.contains(&seat) {
+                break;
+            }
+            resolved.push(seat);
             let Some(player) = next.seats.iter().find(|player| player.seat == seat) else {
                 break;
             };
@@ -522,7 +527,9 @@ fn post_chips(hand: &mut Hand, seat: Seat, amount: u64, to_bet: bool) -> u64 {
 fn next_to_act(hand: &Hand, from: Seat) -> Option<Seat> {
     clockwise_after(from, hand.seats.len()).find(|&seat| {
         let player = &hand.seats[seat - 1];
-        can_act(player) && (!player.acted || player.bet != hand.current_bet)
+        // `bet >= current_bet` counts as matched; an over-bet can arise when
+        // the lone actable seat posts both blinds.
+        can_act(player) && (!player.acted || player.bet < hand.current_bet)
     })
 }
 
