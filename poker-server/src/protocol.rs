@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::engine::EngineEvent;
 pub use crate::errors::{ErrorBody, ErrorCode};
 
 /// Protocol version carried by every envelope.
@@ -333,6 +334,70 @@ pub enum EventBody {
     },
     #[serde(rename = "table.finished")]
     TableFinished { reason: FinishReason },
+}
+
+impl From<EngineEvent> for EventBody {
+    fn from(event: EngineEvent) -> Self {
+        match event {
+            EngineEvent::HandBegin {
+                hand,
+                button,
+                seats,
+                stacks,
+            } => EventBody::HandBegin {
+                hand,
+                button,
+                seats,
+                stacks,
+            },
+            EngineEvent::BlindsPosted { sb, bb, antes } => {
+                EventBody::BlindsPosted { sb, bb, antes }
+            }
+            EngineEvent::CardsDealt {
+                seat,
+                hole,
+                street,
+                board,
+            } => EventBody::CardsDealt {
+                seat,
+                hole,
+                street,
+                board,
+            },
+            EngineEvent::Action {
+                seat,
+                street,
+                action,
+                amount,
+            } => EventBody::Action {
+                seat,
+                street,
+                action,
+                amount,
+            },
+            EngineEvent::StreetAdvanced { from, to, board } => {
+                EventBody::StreetAdvanced { from, to, board }
+            }
+            EngineEvent::Showdown {
+                reveals,
+                pots,
+                winners,
+            } => EventBody::Showdown {
+                reveals,
+                pots,
+                winners,
+            },
+            EngineEvent::HandComplete {
+                hand,
+                winners,
+                stacks,
+            } => EventBody::HandComplete {
+                hand,
+                winners,
+                stacks,
+            },
+        }
+    }
 }
 
 /// Deserialize a seat-keyed stack map from an object with string keys.

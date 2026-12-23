@@ -3,12 +3,15 @@
 //! These tests pin the shape and fixture behavior the server codes against
 //! until `poker-core`'s hand machine lands.
 
+use std::collections::BTreeMap;
+
 use poker_server::engine::{
-    correctable_error, Action, Engine, EngineError, FixtureEngine, HandParams, Phase,
+    correctable_error, Action, Engine, EngineError, EngineEvent, EngineState, FixtureEngine, Hand,
+    HandParams, Phase,
 };
 use poker_server::errors::ErrorCode;
 use poker_server::protocol::{
-    EventBody, LegalActions, RaiseRange, Response, SeatStatus, Street, Turn,
+    EventBody, LegalActions, Pots, RaiseRange, Response, Seat, SeatStatus, Street, Turn,
 };
 
 fn params(stacks: Vec<u64>) -> HandParams {
@@ -32,14 +35,14 @@ fn new_hand_posts_blinds_and_deals_privately() {
     assert_eq!(
         t.events
             .iter()
-            .filter(|e| matches!(e, EventBody::CardsDealt { hole: Some(_), .. }))
+            .filter(|e| matches!(e, EngineEvent::CardsDealt { hole: Some(_), .. }))
             .count(),
         3
     );
     assert!(t
         .events
         .iter()
-        .any(|e| matches!(e, EventBody::BlindsPosted { .. })));
+        .any(|e| matches!(e, EngineEvent::BlindsPosted { .. })));
 }
 
 #[test]
@@ -78,7 +81,7 @@ fn fold_to_one_player_completes_the_hand() {
     assert!(t
         .events
         .iter()
-        .any(|e| matches!(e, EventBody::HandComplete { .. })));
+        .any(|e| matches!(e, EngineEvent::HandComplete { .. })));
     assert_eq!(t.hand.seats[1].stack, 1005); // BB wins the SB
 }
 
@@ -153,4 +156,227 @@ fn illegal_action_carries_fresh_turn_and_legal_actions() {
 
     let json = serde_json::to_value(Response::err(Some("r-1"), body)).unwrap();
     assert_eq!(json["error"]["legal_actions"]["raise"]["min"], 20);
+}
+
+#[test]
+fn hand_is_constructible_from_outside_the_engine_module() {
+    let state = EngineState::fixture(10, Vec::new());
+    let hand = Hand::new(
+        1,
+        Street::Preflop,
+        Vec::new(),
+        Vec::new(),
+        Pots {
+            main: 0,
+            side: Vec::new(),
+        },
+        1,
+        0,
+        0,
+        None,
+        Phase::Betting,
+        state,
+    );
+    assert_eq!(hand.street, Street::Preflop);
+    assert_eq!(hand.button, 1);
+    assert_eq!(hand.current_bet, 0);
+    assert_eq!(hand.min_raise_to, 0);
+    assert_eq!(hand.turn, None);
+    assert_eq!(hand.seats.len(), 0);
+    assert_eq!(hand.board.len(), 0);
+
+    let default_hand = Hand::new(
+        2,
+        Street::Flop,
+        Vec::new(),
+        Vec::new(),
+        Pots {
+            main: 0,
+            side: Vec::new(),
+        },
+        2,
+        0,
+        0,
+        None,
+        Phase::Betting,
+        EngineState::default(),
+    );
+    assert_eq!(default_hand.street, Street::Flop);
+    assert_eq!(default_hand.button, 2);
+}
+
+#[test]
+fn every_engine_event_maps_to_its_wire_event_body() {
+    use poker_server::protocol::{Blind, Reveal, SeatStack, Winner};
+
+    let stacks: BTreeMap<Seat, u64> = [(1, 1000), (2, 950)].into_iter().collect();
+
+    let cases: Vec<(EngineEvent, EventBody)> = vec![
+        (
+            EngineEvent::HandBegin {
+                hand: 1,
+                button: 1,
+                seats: vec![
+                    SeatStack {
+                        seat: 1,
+                        stack: 1000,
+                    },
+                    SeatStack {
+                        seat: 2,
+                        stack: 950,
+                    },
+                ],
+                stacks: stacks.clone(),
+            },
+            EventBody::HandBegin {
+                hand: 1,
+                button: 1,
+                seats: vec![
+                    SeatStack {
+                        seat: 1,
+                        stack: 1000,
+                    },
+                    SeatStack {
+                        seat: 2,
+                        stack: 950,
+                    },
+                ],
+                stacks: stacks.clone(),
+            },
+        ),
+        (
+            EngineEvent::BlindsPosted {
+                sb: Blind { seat: 1, amount: 5 },
+                bb: Blind {
+                    seat: 2,
+                    amount: 10,
+                },
+                antes: vec![Blind { seat: 1, amount: 1 }],
+            },
+            EventBody::BlindsPosted {
+                sb: Blind { seat: 1, amount: 5 },
+                bb: Blind {
+                    seat: 2,
+                    amount: 10,
+                },
+                antes: vec![Blind { seat: 1, amount: 1 }],
+            },
+        ),
+        (
+            EngineEvent::CardsDealt {
+                seat: Some(1),
+                hole: Some(vec!["As".to_owned(), "Kd".to_owned()]),
+                street: None,
+                board: None,
+            },
+            EventBody::CardsDealt {
+                seat: Some(1),
+                hole: Some(vec!["As".to_owned(), "Kd".to_owned()]),
+                street: None,
+                board: None,
+            },
+        ),
+        (
+            EngineEvent::CardsDealt {
+                seat: None,
+                hole: None,
+                street: Some(Street::Flop),
+                board: Some(vec!["2c".to_owned(), "7d".to_owned(), "Jh".to_owned()]),
+            },
+            EventBody::CardsDealt {
+                seat: None,
+                hole: None,
+                street: Some(Street::Flop),
+                board: Some(vec!["2c".to_owned(), "7d".to_owned(), "Jh".to_owned()]),
+            },
+        ),
+        (
+            EngineEvent::Action {
+                seat: 1,
+                street: Street::Preflop,
+                action: "call 5".to_owned(),
+                amount: Some(5),
+            },
+            EventBody::Action {
+                seat: 1,
+                street: Street::Preflop,
+                action: "call 5".to_owned(),
+                amount: Some(5),
+            },
+        ),
+        (
+            EngineEvent::StreetAdvanced {
+                from: Street::Preflop,
+                to: Street::Flop,
+                board: vec!["2c".to_owned(), "7d".to_owned(), "Jh".to_owned()],
+            },
+            EventBody::StreetAdvanced {
+                from: Street::Preflop,
+                to: Street::Flop,
+                board: vec!["2c".to_owned(), "7d".to_owned(), "Jh".to_owned()],
+            },
+        ),
+        (
+            EngineEvent::Showdown {
+                reveals: vec![Reveal {
+                    seat: 1,
+                    hole: vec!["As".to_owned(), "Kd".to_owned()],
+                }],
+                pots: Pots {
+                    main: 100,
+                    side: Vec::new(),
+                },
+                winners: vec![Winner {
+                    seat: 1,
+                    amount: 100,
+                }],
+            },
+            EventBody::Showdown {
+                reveals: vec![Reveal {
+                    seat: 1,
+                    hole: vec!["As".to_owned(), "Kd".to_owned()],
+                }],
+                pots: Pots {
+                    main: 100,
+                    side: Vec::new(),
+                },
+                winners: vec![Winner {
+                    seat: 1,
+                    amount: 100,
+                }],
+            },
+        ),
+        (
+            EngineEvent::HandComplete {
+                hand: 1,
+                winners: vec![Winner {
+                    seat: 1,
+                    amount: 100,
+                }],
+                stacks: stacks.clone(),
+            },
+            EventBody::HandComplete {
+                hand: 1,
+                winners: vec![Winner {
+                    seat: 1,
+                    amount: 100,
+                }],
+                stacks: stacks.clone(),
+            },
+        ),
+    ];
+
+    assert_eq!(cases.len(), 8);
+    for (event, expected) in cases {
+        assert_eq!(EventBody::from(event), expected);
+    }
+}
+
+#[test]
+fn transition_events_are_engine_events() {
+    let t = FixtureEngine.new_hand(&params(vec![1000, 1000]), 1);
+    let events: &Vec<EngineEvent> = &t.events;
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, EngineEvent::CardsDealt { .. })));
 }

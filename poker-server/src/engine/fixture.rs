@@ -14,10 +14,11 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha12Rng;
 
 use super::{
-    Action, ActionKind, Engine, EngineError, Hand, HandParams, Phase, Seat, SeatHand, Transition,
+    Action, ActionKind, Engine, EngineError, EngineEvent, EngineState, Hand, HandParams, Phase,
+    Seat, SeatHand, Transition,
 };
 use crate::protocol::{
-    Blind, EventBody, LegalActions, Pots, RaiseRange, Reveal, SeatStack, SeatStatus, Street, Winner,
+    Blind, LegalActions, Pots, RaiseRange, Reveal, SeatStack, SeatStatus, Street, Winner,
 };
 
 /// Stateless fixture engine.
@@ -30,40 +31,6 @@ impl Engine for FixtureEngine {
         let starting: Vec<u64> = (1..=count)
             .map(|seat| params.stacks.get(seat - 1).copied().unwrap_or(0))
             .collect();
-
-        let mut hand = Hand {
-            hand: params.hand,
-            street: Street::Preflop,
-            board: Vec::new(),
-            seats: starting
-                .iter()
-                .enumerate()
-                .map(|(index, &stack)| SeatHand {
-                    seat: index + 1,
-                    stack,
-                    bet: 0,
-                    status: if stack > 0 {
-                        SeatStatus::Active
-                    } else {
-                        SeatStatus::SittingOut
-                    },
-                    hole: None,
-                    last_action: None,
-                    acted: false,
-                })
-                .collect(),
-            pots: Pots {
-                main: 0,
-                side: Vec::new(),
-            },
-            button: params.button,
-            current_bet: 0,
-            min_raise_to: 0,
-            turn: None,
-            phase: Phase::Betting,
-            bb: params.bb,
-            remaining: Vec::new(),
-        };
 
         let is_active = |seat: Seat| starting.get(seat - 1).copied().unwrap_or(0) > 0;
         let active: Vec<Seat> = clockwise_after(params.button, count)
@@ -86,10 +53,41 @@ impl Engine for FixtureEngine {
                 pair[round] = card;
             }
         }
-        for (index, hole) in dealt.into_iter().enumerate() {
-            hand.seats[index].hole = hole;
-        }
-        hand.remaining = deck[next_card..].to_vec();
+        let remaining = deck[next_card..].to_vec();
+
+        let seats = starting
+            .iter()
+            .enumerate()
+            .map(|(index, &stack)| SeatHand {
+                seat: index + 1,
+                stack,
+                bet: 0,
+                status: if stack > 0 {
+                    SeatStatus::Active
+                } else {
+                    SeatStatus::SittingOut
+                },
+                hole: dealt[index],
+                last_action: None,
+                acted: false,
+            })
+            .collect();
+        let mut hand = Hand::new(
+            params.hand,
+            Street::Preflop,
+            Vec::new(),
+            seats,
+            Pots {
+                main: 0,
+                side: Vec::new(),
+            },
+            params.button,
+            0,
+            0,
+            None,
+            Phase::Betting,
+            EngineState::fixture(params.bb, remaining),
+        );
 
         // Antes are dead money: they move straight into the pot and are not
         // counted toward the current street bet.
@@ -137,13 +135,13 @@ impl Engine for FixtureEngine {
             .iter()
             .map(|(&seat, &stack)| SeatStack { seat, stack })
             .collect();
-        events.push(EventBody::HandBegin {
+        events.push(EngineEvent::HandBegin {
             hand: params.hand,
             button: params.button,
             seats: seat_stacks,
             stacks: stacks_map,
         });
-        events.push(EventBody::BlindsPosted {
+        events.push(EngineEvent::BlindsPosted {
             sb: Blind {
                 seat: sb_seat,
                 amount: sb_paid,
@@ -156,7 +154,7 @@ impl Engine for FixtureEngine {
         });
         for &seat in &active {
             if let Some(hole) = hand.seats[seat - 1].hole {
-                events.push(EventBody::CardsDealt {
+                events.push(EngineEvent::CardsDealt {
                     seat: Some(seat),
                     hole: Some(vec![hole[0].display(), hole[1].display()]),
                     street: None,
@@ -317,7 +315,7 @@ impl Engine for FixtureEngine {
 
         next.seats[position].acted = true;
         next.seats[position].last_action = Some(action_string.clone());
-        let events = vec![EventBody::Action {
+        let events = vec![EngineEvent::Action {
             seat,
             street: next.street,
             action: action_string,
@@ -341,7 +339,7 @@ impl Engine for FixtureEngine {
         next.seats[position].status = SeatStatus::Folded;
         next.seats[position].acted = true;
         next.seats[position].last_action = Some("fold".to_owned());
-        let mut events = vec![EventBody::Action {
+        let mut events = vec![EngineEvent::Action {
             seat,
             street: next.street,
             action: "fold".to_owned(),
@@ -409,13 +407,13 @@ impl Engine for FixtureEngine {
         };
 
         let board: Vec<String> = next.board.iter().map(Card::display).collect();
-        events.push(EventBody::CardsDealt {
+        events.push(EngineEvent::CardsDealt {
             seat: None,
             hole: None,
             street: Some(to),
             board: Some(board.clone()),
         });
-        events.push(EventBody::StreetAdvanced { from, to, board });
+        events.push(EngineEvent::StreetAdvanced { from, to, board });
 
         next.street = to;
         for player in &mut next.seats {
@@ -423,7 +421,7 @@ impl Engine for FixtureEngine {
             player.acted = false;
         }
         next.current_bet = 0;
-        next.min_raise_to = next.bb;
+        next.min_raise_to = next.engine_state.bb();
         next.turn = next_to_act(&next, next.button);
         next.phase = Phase::Betting;
 
@@ -491,7 +489,7 @@ fn next_to_act(hand: &Hand, from: Seat) -> Option<Seat> {
     })
 }
 
-fn finish_after_action(mut hand: Hand, actor: Seat, mut events: Vec<EventBody>) -> Transition {
+fn finish_after_action(mut hand: Hand, actor: Seat, mut events: Vec<EngineEvent>) -> Transition {
     if in_hand_count(&hand) == 1 {
         events.extend(complete_by_fold(&mut hand));
     } else {
@@ -507,7 +505,7 @@ fn finish_after_action(mut hand: Hand, actor: Seat, mut events: Vec<EventBody>) 
 }
 
 /// Award the whole pot to the last seat still in the hand.
-fn complete_by_fold(hand: &mut Hand) -> Vec<EventBody> {
+fn complete_by_fold(hand: &mut Hand) -> Vec<EngineEvent> {
     let winner = hand
         .seats
         .iter()
@@ -531,7 +529,7 @@ fn complete_by_fold(hand: &mut Hand) -> Vec<EventBody> {
     hand.phase = Phase::Complete;
     hand.turn = None;
 
-    vec![EventBody::HandComplete {
+    vec![EngineEvent::HandComplete {
         hand: hand.hand,
         winners,
         stacks: stacks_map(hand),
@@ -540,12 +538,12 @@ fn complete_by_fold(hand: &mut Hand) -> Vec<EventBody> {
 
 /// Deal the next street's board cards from the retained deck remainder.
 fn deal_board(hand: &mut Hand, count: usize) {
-    let take = count.min(hand.remaining.len());
-    let cards: Vec<Card> = hand.remaining.drain(..take).collect();
+    let take = count.min(hand.engine_state.remaining().len());
+    let cards: Vec<Card> = hand.engine_state.remaining.drain(..take).collect();
     hand.board.extend(cards);
 }
 
-fn showdown(hand: &mut Hand) -> Vec<EventBody> {
+fn showdown(hand: &mut Hand) -> Vec<EngineEvent> {
     let contenders: Vec<Seat> = hand
         .seats
         .iter()
@@ -612,12 +610,12 @@ fn showdown(hand: &mut Hand) -> Vec<EventBody> {
 
     let winners = payouts.clone();
     vec![
-        EventBody::Showdown {
+        EngineEvent::Showdown {
             reveals,
             pots,
             winners: payouts,
         },
-        EventBody::HandComplete {
+        EngineEvent::HandComplete {
             hand: hand.hand,
             winners,
             stacks: stacks_map(hand),

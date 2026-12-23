@@ -6,13 +6,16 @@
 //! deterministic stand-in used by server tests until `poker-core`'s hand
 //! machine lands.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use poker_core::Card;
 use serde_json::Value;
 
 use crate::errors::ErrorCode;
-use crate::protocol::{ErrorBody, LegalActions, Pots, SeatStatus, Street, Turn};
+use crate::protocol::{
+    Blind, ErrorBody, LegalActions, Pots, Reveal, SeatStack, SeatStatus, Street, Turn, Winner,
+};
 
 pub mod fixture;
 
@@ -26,14 +29,41 @@ pub enum Phase {
     Complete,
 }
 
+/// Opaque engine-private state carried with a [`Hand`].
+///
+/// Fixture bookkeeping lives here so it stays out of the server's read
+/// surface: the fixture keeps no state of its own and all behavior derives
+/// from `&Hand`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EngineState {
+    /// Big blind, remembered for postflop minimum bets.
+    bb: u64,
+    /// Undealt cards in shuffle order, so streets can advance deterministically.
+    remaining: Vec<Card>,
+}
+
+impl EngineState {
+    /// Fixture state for a hand with `bb` and the undealt `remaining` deck.
+    pub fn fixture(bb: u64, remaining: Vec<Card>) -> Self {
+        Self { bb, remaining }
+    }
+
+    pub(crate) fn bb(&self) -> u64 {
+        self.bb
+    }
+
+    pub(crate) fn remaining(&self) -> &[Card] {
+        &self.remaining
+    }
+}
+
 /// A hand's full engine-side view.
 ///
-/// The server's read surface is the public fields; `bb` and `remaining` are
-/// fixture bookkeeping that keep the fixture stateless (all behavior derives
-/// from `&Hand`).
+/// The server's read surface is the public fields; `hand` and `phase` are
+/// engine bookkeeping and `engine_state` is opaque to the server.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hand {
-    pub hand: HandNumber,
+    pub(crate) hand: HandNumber,
     pub street: Street,
     pub board: Vec<Card>,
     pub seats: Vec<SeatHand>,
@@ -42,11 +72,40 @@ pub struct Hand {
     pub current_bet: u64,
     pub min_raise_to: u64,
     pub turn: Option<Seat>,
-    pub phase: Phase,
-    /// Big blind, remembered for postflop minimum bets.
-    bb: u64,
-    /// Undealt cards in shuffle order, so streets can advance deterministically.
-    remaining: Vec<Card>,
+    pub(crate) phase: Phase,
+    pub(crate) engine_state: EngineState,
+}
+
+impl Hand {
+    /// Construct a hand from engine-private state, for a `CoreEngine` adapter.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        hand: HandNumber,
+        street: Street,
+        board: Vec<Card>,
+        seats: Vec<SeatHand>,
+        pots: Pots,
+        button: Seat,
+        current_bet: u64,
+        min_raise_to: u64,
+        turn: Option<Seat>,
+        phase: Phase,
+        engine_state: EngineState,
+    ) -> Self {
+        Self {
+            hand,
+            street,
+            board,
+            seats,
+            pots,
+            button,
+            current_bet,
+            min_raise_to,
+            turn,
+            phase,
+            engine_state,
+        }
+    }
 }
 
 /// Per-seat engine view.
@@ -165,11 +224,58 @@ impl Action {
     }
 }
 
+/// An engine event without `seq`; the server stamps it and maps it to the
+/// wire [`crate::protocol::EventBody`].
+///
+/// Deliberately not `Serialize`: an engine event must never reach bytes
+/// directly; the wire type is the only serializable form.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EngineEvent {
+    HandBegin {
+        hand: HandNumber,
+        button: Seat,
+        seats: Vec<SeatStack>,
+        stacks: BTreeMap<Seat, u64>,
+    },
+    BlindsPosted {
+        sb: Blind,
+        bb: Blind,
+        antes: Vec<Blind>,
+    },
+    CardsDealt {
+        seat: Option<Seat>,
+        hole: Option<Vec<String>>,
+        street: Option<Street>,
+        board: Option<Vec<String>>,
+    },
+    Action {
+        seat: Seat,
+        street: Street,
+        action: String,
+        amount: Option<u64>,
+    },
+    StreetAdvanced {
+        from: Street,
+        to: Street,
+        board: Vec<String>,
+    },
+    Showdown {
+        reveals: Vec<Reveal>,
+        pots: Pots,
+        winners: Vec<Winner>,
+    },
+    HandComplete {
+        hand: HandNumber,
+        winners: Vec<Winner>,
+        stacks: BTreeMap<Seat, u64>,
+    },
+}
+
 /// A state transition plus the events it produced.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transition {
     pub hand: Hand,
-    pub events: Vec<crate::protocol::EventBody>,
+    pub events: Vec<EngineEvent>,
     pub phase: Phase,
 }
 
