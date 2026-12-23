@@ -14,7 +14,8 @@ use serde_json::Value;
 
 use crate::errors::ErrorCode;
 use crate::protocol::{
-    Blind, ErrorBody, LegalActions, Pots, Reveal, SeatStack, SeatStatus, Street, Turn, Winner,
+    Blind, ErrorBody, LegalActions, Pots, RedactedHole, Reveal, SeatStack, SeatStatus, Street,
+    Turn, Winner,
 };
 
 pub mod fixture;
@@ -34,12 +35,21 @@ pub enum Phase {
 /// Fixture bookkeeping lives here so it stays out of the server's read
 /// surface: the fixture keeps no state of its own and all behavior derives
 /// from `&Hand`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct EngineState {
     /// Big blind, remembered for postflop minimum bets.
     bb: u64,
     /// Undealt cards in shuffle order, so streets can advance deterministically.
     remaining: Vec<Card>,
+}
+
+impl fmt::Debug for EngineState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EngineState")
+            .field("bb", &self.bb)
+            .field("remaining", &format_args!("<redacted>"))
+            .finish()
+    }
 }
 
 impl EngineState {
@@ -109,7 +119,7 @@ impl Hand {
 }
 
 /// Per-seat engine view.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SeatHand {
     pub seat: Seat,
     pub stack: u64,
@@ -118,6 +128,20 @@ pub struct SeatHand {
     pub hole: Option<[Card; 2]>,
     pub last_action: Option<String>,
     pub acted: bool,
+}
+
+impl fmt::Debug for SeatHand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SeatHand")
+            .field("seat", &self.seat)
+            .field("stack", &self.stack)
+            .field("bet", &self.bet)
+            .field("status", &self.status)
+            .field("hole", &RedactedHole(self.hole.as_ref()))
+            .field("last_action", &self.last_action)
+            .field("acted", &self.acted)
+            .finish()
+    }
 }
 
 /// Inputs for a new hand.
@@ -229,7 +253,7 @@ impl Action {
 ///
 /// Deliberately not `Serialize`: an engine event must never reach bytes
 /// directly; the wire type is the only serializable form.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum EngineEvent {
     HandBegin {
         hand: HandNumber,
@@ -269,6 +293,81 @@ pub enum EngineEvent {
         winners: Vec<Winner>,
         stacks: BTreeMap<Seat, u64>,
     },
+}
+
+impl fmt::Debug for EngineEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::HandBegin {
+                hand,
+                button,
+                seats,
+                stacks,
+            } => f
+                .debug_struct("HandBegin")
+                .field("hand", hand)
+                .field("button", button)
+                .field("seats", seats)
+                .field("stacks", stacks)
+                .finish(),
+            Self::BlindsPosted { sb, bb, antes } => f
+                .debug_struct("BlindsPosted")
+                .field("sb", sb)
+                .field("bb", bb)
+                .field("antes", antes)
+                .finish(),
+            Self::CardsDealt {
+                seat,
+                hole,
+                street,
+                board,
+            } => f
+                .debug_struct("CardsDealt")
+                .field("seat", seat)
+                .field("hole", &RedactedHole(hole.as_ref()))
+                .field("street", street)
+                .field("board", board)
+                .finish(),
+            Self::Action {
+                seat,
+                street,
+                action,
+                amount,
+            } => f
+                .debug_struct("Action")
+                .field("seat", seat)
+                .field("street", street)
+                .field("action", action)
+                .field("amount", amount)
+                .finish(),
+            Self::StreetAdvanced { from, to, board } => f
+                .debug_struct("StreetAdvanced")
+                .field("from", from)
+                .field("to", to)
+                .field("board", board)
+                .finish(),
+            Self::Showdown {
+                reveals,
+                pots,
+                winners,
+            } => f
+                .debug_struct("Showdown")
+                .field("reveals", reveals)
+                .field("pots", pots)
+                .field("winners", winners)
+                .finish(),
+            Self::HandComplete {
+                hand,
+                winners,
+                stacks,
+            } => f
+                .debug_struct("HandComplete")
+                .field("hand", hand)
+                .field("winners", winners)
+                .field("stacks", stacks)
+                .finish(),
+        }
+    }
 }
 
 /// A state transition plus the events it produced.

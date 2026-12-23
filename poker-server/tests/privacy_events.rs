@@ -152,6 +152,56 @@ fn event_envelope_with_seat_keyed_stacks_deserializes() {
 }
 
 #[test]
+fn debug_output_redacts_hole_cards() {
+    use poker_server::engine::{Engine, FixtureEngine, HandParams};
+    let t = FixtureEngine.new_hand(
+        &HandParams {
+            hand: 1,
+            seats: 2,
+            sb: 5,
+            bb: 10,
+            ante: 0,
+            button: 1,
+            stacks: vec![1000, 1000],
+        },
+        42,
+    );
+    let dealt: Vec<String> = t
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            poker_server::engine::EngineEvent::CardsDealt {
+                hole: Some(cards), ..
+            } => Some(cards.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(!dealt.is_empty());
+
+    let outputs = [
+        format!("{:?}", t.hand),
+        format!("{:?}", t),
+        format!("{:?}", t.events),
+    ];
+    for output in &outputs {
+        for card in &dealt {
+            assert!(!output.contains(card.as_str()), "leaked {card}: {output}");
+        }
+        assert!(!output.contains("hole: Some"), "{output}");
+    }
+
+    let mut log = EventLog::new();
+    for event in t.events {
+        log.append(EventBody::from(event));
+    }
+    let log_dbg = format!("{:?}", log);
+    for card in &dealt {
+        assert!(!log_dbg.contains(card.as_str()), "leaked {card}: {log_dbg}");
+    }
+}
+
+#[test]
 fn deserialized_projection_drops_hole_cards() {
     let projected: views::ProjectedEvent = serde_json::from_str(
         r#"{"schema":"poker.event/1","seq":4,"type":"cards.dealt","seat":2,"hole":["Qs","Qh"]}"#,

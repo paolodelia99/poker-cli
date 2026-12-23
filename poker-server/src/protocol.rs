@@ -4,6 +4,7 @@
 //! and human output is a rendering of the same values.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -246,11 +247,24 @@ pub enum FinishReason {
     SingleChipLeader,
 }
 
+/// Formats an optional hole-card field without revealing its cards.
+pub(crate) struct RedactedHole<T>(pub(crate) Option<T>);
+
+impl<T> fmt::Debug for RedactedHole<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_some() {
+            f.write_str("<redacted>")
+        } else {
+            f.write_str("None")
+        }
+    }
+}
+
 /// Event payloads, tagged by wire `type`.
 ///
 /// The event envelope (`schema`, `seq`) is added by the event log; this type is
 /// the body that Tasks 2–16 produce and consume.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum EventBody {
     #[serde(rename = "table.created")]
@@ -334,6 +348,117 @@ pub enum EventBody {
     },
     #[serde(rename = "table.finished")]
     TableFinished { reason: FinishReason },
+}
+
+impl fmt::Debug for EventBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TableCreated {
+                seats,
+                sb,
+                bb,
+                ante,
+                button,
+                stacks,
+                flow,
+            } => f
+                .debug_struct("TableCreated")
+                .field("seats", seats)
+                .field("sb", sb)
+                .field("bb", bb)
+                .field("ante", ante)
+                .field("button", button)
+                .field("stacks", stacks)
+                .field("flow", flow)
+                .finish(),
+            Self::SeatJoined { seat, name, stack } => f
+                .debug_struct("SeatJoined")
+                .field("seat", seat)
+                .field("name", name)
+                .field("stack", stack)
+                .finish(),
+            Self::SeatLeft { seat } => f.debug_struct("SeatLeft").field("seat", seat).finish(),
+            Self::SeatSatOut { seat } => f.debug_struct("SeatSatOut").field("seat", seat).finish(),
+            Self::SeatSatIn { seat } => f.debug_struct("SeatSatIn").field("seat", seat).finish(),
+            Self::HandBegin {
+                hand,
+                button,
+                seats,
+                stacks,
+            } => f
+                .debug_struct("HandBegin")
+                .field("hand", hand)
+                .field("button", button)
+                .field("seats", seats)
+                .field("stacks", stacks)
+                .finish(),
+            Self::BlindsPosted { sb, bb, antes } => f
+                .debug_struct("BlindsPosted")
+                .field("sb", sb)
+                .field("bb", bb)
+                .field("antes", antes)
+                .finish(),
+            Self::CardsDealt {
+                seat,
+                hole,
+                street,
+                board,
+            } => f
+                .debug_struct("CardsDealt")
+                .field("seat", seat)
+                .field("hole", &RedactedHole(hole.as_ref()))
+                .field("street", street)
+                .field("board", board)
+                .finish(),
+            Self::Action {
+                seat,
+                street,
+                action,
+                amount,
+            } => f
+                .debug_struct("Action")
+                .field("seat", seat)
+                .field("street", street)
+                .field("action", action)
+                .field("amount", amount)
+                .finish(),
+            Self::StreetAdvanced { from, to, board } => f
+                .debug_struct("StreetAdvanced")
+                .field("from", from)
+                .field("to", to)
+                .field("board", board)
+                .finish(),
+            Self::Timeout { seat, reason } => f
+                .debug_struct("Timeout")
+                .field("seat", seat)
+                .field("reason", reason)
+                .finish(),
+            Self::Showdown {
+                reveals,
+                pots,
+                winners,
+            } => f
+                .debug_struct("Showdown")
+                .field("reveals", reveals)
+                .field("pots", pots)
+                .field("winners", winners)
+                .finish(),
+            Self::HandComplete {
+                hand,
+                winners,
+                stacks,
+            } => f
+                .debug_struct("HandComplete")
+                .field("hand", hand)
+                .field("winners", winners)
+                .field("stacks", stacks)
+                .finish(),
+            Self::TableFinished { reason } => f
+                .debug_struct("TableFinished")
+                .field("reason", reason)
+                .finish(),
+        }
+    }
 }
 
 impl From<EngineEvent> for EventBody {
