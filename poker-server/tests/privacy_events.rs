@@ -17,8 +17,8 @@ fn deal_body(seat: usize) -> EventBody {
 #[test]
 fn seq_starts_at_one_and_is_monotonic() {
     let mut log = EventLog::new();
-    assert_eq!(log.append(EventBody::SeatLeft { seat: 1 }), 1);
-    assert_eq!(log.append(EventBody::SeatLeft { seat: 2 }), 2);
+    assert_eq!(log.append(EventBody::SeatLeft { seat: 1 }).seq(), 1);
+    assert_eq!(log.append(EventBody::SeatLeft { seat: 2 }).seq(), 2);
     assert_eq!(log.last_seq(), 2);
     assert_eq!(
         log.projected_since(&Observer::Anonymous, 1)
@@ -27,6 +27,33 @@ fn seq_starts_at_one_and_is_monotonic() {
             .collect::<Vec<_>>(),
         vec![2]
     );
+}
+
+#[test]
+fn append_returns_the_stamped_event_and_append_all_is_contiguous() {
+    let mut log = EventLog::new();
+    let a = log.append(EventBody::SeatLeft { seat: 1 });
+    assert_eq!(a.seq(), 1);
+    let b = log.append_all([
+        EventBody::SeatLeft { seat: 2 },
+        EventBody::SeatLeft { seat: 3 },
+    ]);
+    assert_eq!(b.iter().map(|e| e.seq()).collect::<Vec<_>>(), vec![2, 3]);
+    assert_eq!(log.last_seq(), 3);
+}
+
+#[test]
+fn projected_since_bounded_caps_backlog() {
+    let mut log = EventLog::new();
+    for seat in 1..=10 {
+        log.append(EventBody::SeatLeft { seat });
+    }
+    let first = log.projected_since_bounded(&Observer::Anonymous, 0, 3);
+    let second = log.projected_since_bounded(&Observer::Anonymous, first.last().unwrap().seq(), 3);
+    assert_eq!(first.len(), 3);
+    assert_eq!(second.len(), 3);
+    assert_eq!(first[0].seq(), 1);
+    assert_eq!(second[0].seq(), 4);
 }
 
 #[test]

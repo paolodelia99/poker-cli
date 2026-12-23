@@ -477,15 +477,14 @@ mod tests {
     #[test]
     fn public_event_for_strips_hole_cards_and_debug_redacts() {
         let mut log = EventLog::new();
-        log.append(EventBody::CardsDealt {
+        let event = log.append(EventBody::CardsDealt {
             seat: Some(2),
             hole: Some(vec!["Qs".into(), "Qh".into()]),
             street: None,
             board: None,
         });
-        let event = &log.all()[0];
 
-        let public = public_event_for(event);
+        let public = public_event_for(&event);
         let bytes = serde_json::to_string(&public).unwrap();
         assert!(!bytes.contains("Qs"), "public event leaked: {bytes}");
         let debug = format!("{public:?}");
@@ -495,7 +494,7 @@ mod tests {
         let bytes = serde_json::to_string(&projected).unwrap();
         assert!(!bytes.contains("Qs"), "public replay leaked: {bytes}");
 
-        let owner = event_for(&Observer::Player(2), event);
+        let owner = event_for(&Observer::Player(2), &event);
         let json = serde_json::to_string(&owner).unwrap();
         assert!(json.contains("Qs"), "owner projection lost hole: {json}");
         let debug = format!("{owner:?}");

@@ -376,6 +376,10 @@ increments the table's monotonic `seq`, which is assigned **only by the table
 actor**. The snapshot's `seq`, `feed --since`, the `wait` cursor, and
 `choose --if-seq` all share this counter.
 
+(v1 clarification: the canonical log is not truncated in v1; slow subscribers
+are bounded by the per-subscriber broadcast channel and `stale` resync (§5.5),
+and `feed` replay streams the backlog in bounded chunks.)
+
 Event types and their producers:
 
 | Producer | Events |

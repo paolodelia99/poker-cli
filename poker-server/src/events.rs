@@ -27,6 +27,13 @@ pub struct Event {
     pub(crate) body: EventBody,
 }
 
+impl Event {
+    /// The event's table-wide monotonic sequence number.
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+}
+
 /// Append-only event log owned by a table actor.
 ///
 /// `seq` starts at 1 and only ever increases. `append` is the single place that
@@ -42,34 +49,48 @@ impl EventLog {
         Self::default()
     }
 
-    /// Append a body, stamping it with the next sequence number.
-    pub fn append(&mut self, body: EventBody) -> u64 {
+    /// Append a body, stamping it with the next sequence number and returning
+    /// the stamped event for broadcast.
+    pub fn append(&mut self, body: EventBody) -> Event {
         let seq = self.last_seq() + 1;
-        self.events.push(Event {
+        let event = Event {
             schema: EVENT_SCHEMA.to_owned(),
             seq,
             body,
-        });
-        seq
+        };
+        self.events.push(event.clone());
+        event
+    }
+
+    /// Append each body in order, returning the stamped events for broadcast.
+    pub fn append_all(&mut self, bodies: impl IntoIterator<Item = EventBody>) -> Vec<Event> {
+        bodies.into_iter().map(|body| self.append(body)).collect()
     }
 
     /// Every event with `seq` strictly greater than `since`, redacted for
     /// `observer`. This is the only read path connection code may use.
+    ///
+    /// The log is contiguous from `seq == 1`, so the first matching event sits
+    /// at index `since`; slicing avoids scanning the prefix.
     pub fn projected_since(&self, observer: &Observer, since: u64) -> Vec<ProjectedEvent> {
-        self.events
+        self.events[self.start_index(since)..]
             .iter()
-            .filter(|event| event.seq > since)
             .map(|event| event_for(observer, event))
             .collect()
     }
 
-    /// Full truth, for the table actor only (showdown evaluation, admin
-    /// `snapshot --reveal`). Crate-private so no handler can serialize it.
-    #[allow(dead_code)] // consumed by the table actor in later tasks
-    pub(crate) fn since(&self, since: u64) -> Vec<&Event> {
-        self.events
+    /// At most `limit` events with `seq` strictly greater than `since`,
+    /// redacted for `observer`, for streaming a backlog in bounded chunks.
+    pub fn projected_since_bounded(
+        &self,
+        observer: &Observer,
+        since: u64,
+        limit: usize,
+    ) -> Vec<ProjectedEvent> {
+        self.events[self.start_index(since)..]
             .iter()
-            .filter(|event| event.seq > since)
+            .take(limit)
+            .map(|event| event_for(observer, event))
             .collect()
     }
 
@@ -78,9 +99,16 @@ impl EventLog {
         self.events.last().map_or(0, |event| event.seq)
     }
 
+    /// First event index whose `seq` is strictly greater than `since`.
+    fn start_index(&self, since: u64) -> usize {
+        usize::try_from(since)
+            .unwrap_or(usize::MAX)
+            .min(self.events.len())
+    }
+
     /// The full log, oldest first.
-    #[allow(dead_code)] // consumed by persistence/replay in later tasks
-    pub(crate) fn all(&self) -> &[Event] {
+    #[allow(dead_code)] // consumed by document construction in Task 10
+    pub(crate) fn public_events(&self) -> &[Event] {
         &self.events
     }
 }
