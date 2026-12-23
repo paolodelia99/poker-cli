@@ -76,6 +76,10 @@ impl ErrorBody {
     /// Do not use for `not_your_turn`, `illegal_action`, or `stale`; use
     /// [`Self::correctable`] so the retry context is attached.
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        debug_assert!(
+            !code.is_correctable(),
+            "{code:?} is not a valid non-correctable code"
+        );
         Self {
             code,
             message: message.into(),
@@ -102,6 +106,16 @@ impl ErrorBody {
             legal_actions,
             seq: Some(seq),
         }
+    }
+
+    /// A stale view of the table: the client's `seq` is behind.
+    pub fn stale(
+        message: impl Into<String>,
+        seq: u64,
+        turn: Option<Turn>,
+        legal_actions: Option<LegalActions>,
+    ) -> Self {
+        Self::correctable(ErrorCode::Stale, message, seq, turn, legal_actions)
     }
 
     /// Malformed request, arguments, or command.

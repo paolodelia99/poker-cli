@@ -11,11 +11,16 @@ fn ok_response_has_no_error_field() {
 
 #[test]
 fn error_envelope_matches_cli_contract() {
-    let mut e = ErrorBody::new(ErrorCode::NotYourTurn, "seat 2 is not on turn");
-    e.turn = Some(Turn {
-        seat: 1,
-        deadline_ms: Some(11840),
-    });
+    let e = ErrorBody::correctable(
+        ErrorCode::NotYourTurn,
+        "seat 2 is not on turn",
+        42,
+        Some(Turn {
+            seat: 1,
+            deadline_ms: Some(11840),
+        }),
+        None,
+    );
     let value = serde_json::to_value(Response::err(Some("r-42"), e)).unwrap();
     assert_eq!(value["ok"], false);
     assert_eq!(value["error"]["code"], "not_your_turn");
@@ -31,6 +36,34 @@ fn handshake_error_omits_req() {
     ))
     .unwrap();
     assert!(value.get("req").is_none());
+}
+
+#[test]
+#[should_panic(expected = "is not a valid non-correctable code")]
+fn new_rejects_correctable_codes() {
+    let _ = ErrorBody::new(ErrorCode::NotYourTurn, "bad");
+}
+
+#[test]
+fn stale_error_carries_seq_and_context() {
+    let body = ErrorBody::stale(
+        "seq moved",
+        42,
+        Some(Turn {
+            seat: 1,
+            deadline_ms: None,
+        }),
+        None,
+    );
+    assert_eq!(body.code, ErrorCode::Stale);
+    assert_eq!(body.seq, Some(42));
+    assert_eq!(
+        body.turn,
+        Some(Turn {
+            seat: 1,
+            deadline_ms: None
+        })
+    );
 }
 
 #[test]
