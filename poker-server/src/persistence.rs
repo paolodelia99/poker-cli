@@ -2,14 +2,14 @@
 //!
 //! This task pins only the wire types. Task 10 adds `build_document` and the
 //! single history writer; the document is always a public projection produced
-//! through [`crate::views::event_for`].
+//! through [`crate::views::PublicEvent`].
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{HandNumber, Seat, TableId};
-use crate::views::ProjectedEvent;
+use crate::views::PublicEvent;
 
 /// Schema tag of a persisted hand document.
 pub const HAND_SCHEMA: &str = "poker.hand/1";
@@ -23,7 +23,7 @@ pub struct HandDocument {
     pub table: TableId,
     pub hand: HandNumber,
     pub params: DocumentParams,
-    pub events: Vec<ProjectedEvent>,
+    pub events: Vec<PublicEvent>,
 }
 
 /// Table and hand parameters embedded in a hand document.

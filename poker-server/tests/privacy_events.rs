@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use poker_server::events::{Event, EventLog, EVENT_SCHEMA};
+use poker_server::events::{EventLog, EVENT_SCHEMA};
 use poker_server::protocol::{EventBody, Flow, Pots, Reveal, Winner};
 use poker_server::views::{self, Observer};
 use serde_json::json;
@@ -45,6 +45,7 @@ fn non_owner_spectator_and_admin_without_reveal_lose_the_hole_field() {
         Observer::Spectator,
         Observer::Player(1),
         Observer::Admin { reveal: false },
+        Observer::Admin { reveal: true },
     ] {
         let mut log = EventLog::new();
         log.append(deal_body(2));
@@ -131,16 +132,17 @@ fn projected_events_with_seat_keyed_stacks_round_trip() {
 
 #[test]
 fn event_envelope_with_seat_keyed_stacks_deserializes() {
-    let event: Event = serde_json::from_str(
+    let event: views::ProjectedEvent = serde_json::from_str(
         r#"{"schema":"poker.event/1","seq":7,"type":"hand.complete","hand":1,
             "winners":[{"seat":1,"amount":50}],"stacks":{"1":1000,"2":950}}"#,
     )
     .unwrap();
-    assert_eq!(event.schema, EVENT_SCHEMA);
-    assert_eq!(event.seq, 7);
+    let value = serde_json::to_value(&event).unwrap();
+    assert_eq!(value["schema"], EVENT_SCHEMA);
+    assert_eq!(event.seq(), 7);
     assert_eq!(
-        event.body,
-        EventBody::HandComplete {
+        event.body(),
+        &views::WireEventBody::HandComplete {
             hand: 1,
             winners: vec![Winner {
                 seat: 1,
@@ -203,7 +205,7 @@ fn debug_output_redacts_hole_cards() {
 
 #[test]
 fn deserialized_projection_drops_hole_cards() {
-    let projected: views::ProjectedEvent = serde_json::from_str(
+    let projected: views::PublicEvent = serde_json::from_str(
         r#"{"schema":"poker.event/1","seq":4,"type":"cards.dealt","seat":2,"hole":["Qs","Qh"]}"#,
     )
     .unwrap();
@@ -212,5 +214,72 @@ fn deserialized_projection_drops_hole_cards() {
         !bytes.contains("Qs"),
         "deserialized projection leaked: {bytes}"
     );
-    assert_eq!(projected.seq(), 4);
+}
+
+#[test]
+fn owner_projection_round_trips_losslessly() {
+    let mut log = EventLog::new();
+    log.append(EventBody::CardsDealt {
+        seat: Some(2),
+        hole: Some(vec!["Qs".into(), "Qh".into()]),
+        street: None,
+        board: None,
+    });
+    let events = log.projected_since(&Observer::Player(2), 0);
+    let bytes = serde_json::to_string(&events).unwrap();
+    let back: Vec<views::ProjectedEvent> = serde_json::from_str(&bytes).unwrap();
+    assert_eq!(
+        events, back,
+        "owner lost own hole cards on round trip: {bytes}"
+    );
+}
+
+#[test]
+fn projected_body_is_wire_event_body_with_hole_stripped_for_spectator() {
+    let mut log = EventLog::new();
+    log.append(deal_body(2));
+    let events = log.projected_since(&Observer::Spectator, 0);
+    let body: &views::WireEventBody = events[0].body();
+    assert_eq!(
+        body,
+        &views::WireEventBody::CardsDealt {
+            seat: Some(2),
+            hole: None,
+            street: None,
+            board: None,
+        }
+    );
+}
+
+#[test]
+fn hand_document_never_serializes_hole_cards() {
+    use poker_server::persistence::{DocumentParams, HandDocument, HAND_SCHEMA};
+    let mut log = EventLog::new();
+    for seat in 1..=3 {
+        log.append(deal_body(seat));
+    }
+    // Even if a caller starts from a player-scoped projection, the document
+    // must be built through public_event_from_projected and serialize without holes.
+    let events = log.projected_since(&Observer::Player(2), 0);
+    let doc = HandDocument {
+        schema: HAND_SCHEMA.to_owned(),
+        table: "hero".into(),
+        hand: 1,
+        params: DocumentParams {
+            seats: 3,
+            sb: 5,
+            bb: 10,
+            ante: 0,
+            button: 1,
+            stacks: [(1, 1000), (2, 1000), (3, 1000)].into_iter().collect(),
+        },
+        events: events
+            .iter()
+            .map(views::public_event_from_projected)
+            .collect(),
+    };
+    let bytes = serde_json::to_string(&doc).unwrap();
+    assert!(!bytes.contains("Qs"), "hand document leaked: {bytes}");
+    let back: HandDocument = serde_json::from_str(&bytes).unwrap();
+    assert_eq!(doc, back);
 }

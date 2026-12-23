@@ -5,8 +5,6 @@
 //! holds the full truth; [`crate::views::event_for`] is the only redactor that
 //! turns an event into bytes for a connection.
 
-use serde::Deserialize;
-
 use crate::protocol::EventBody;
 use crate::views::{event_for, Observer, ProjectedEvent};
 
@@ -18,14 +16,15 @@ pub const EVENT_SCHEMA: &str = "poker.event/1";
 /// Serialized flat so the wire shape is
 /// `{"schema":..,"seq":..,"type":..,<payload fields>}`.
 ///
-/// Deliberately not `Serialize`: the only way an event becomes bytes is
-/// [`crate::views::event_for`], which returns a [`ProjectedEvent`].
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+/// Deliberately not `Serialize` or `Deserialize`: the only way an event
+/// becomes bytes is [`crate::views::event_for`], which returns a
+/// [`ProjectedEvent`]. Fields are crate-private so outside crates cannot build
+/// or inspect full-truth events directly.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Event {
-    pub schema: String,
-    pub seq: u64,
-    #[serde(flatten)]
-    pub body: EventBody,
+    pub(crate) schema: String,
+    pub(crate) seq: u64,
+    pub(crate) body: EventBody,
 }
 
 /// Append-only event log owned by a table actor.

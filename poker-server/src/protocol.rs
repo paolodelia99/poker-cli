@@ -263,91 +263,81 @@ impl<T> fmt::Debug for RedactedHole<T> {
 /// Event payloads, tagged by wire `type`.
 ///
 /// The event envelope (`schema`, `seq`) is added by the event log; this type is
-/// the body that Tasks 2–16 produce and consume.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type")]
+/// the full-truth body that Tasks 2–16 produce and consume. It is deliberately
+/// not `Serialize`/`Deserialize`: bytes only come from the wire projection in
+/// [`crate::views`].
+#[derive(Clone, PartialEq)]
 pub enum EventBody {
-    #[serde(rename = "table.created")]
     TableCreated {
         seats: usize,
         sb: u64,
         bb: u64,
         ante: u64,
         button: Seat,
-        #[serde(deserialize_with = "deserialize_seat_stacks")]
         stacks: BTreeMap<Seat, u64>,
         flow: Flow,
     },
-    #[serde(rename = "seat.joined")]
     SeatJoined {
         seat: Seat,
         name: String,
         stack: u64,
     },
-    #[serde(rename = "seat.left")]
-    SeatLeft { seat: Seat },
-    #[serde(rename = "seat.sat_out")]
-    SeatSatOut { seat: Seat },
-    #[serde(rename = "seat.sat_in")]
-    SeatSatIn { seat: Seat },
-    #[serde(rename = "hand.begin")]
+    SeatLeft {
+        seat: Seat,
+    },
+    SeatSatOut {
+        seat: Seat,
+    },
+    SeatSatIn {
+        seat: Seat,
+    },
     HandBegin {
         hand: HandNumber,
         button: Seat,
         seats: Vec<SeatStack>,
-        #[serde(deserialize_with = "deserialize_seat_stacks")]
         stacks: BTreeMap<Seat, u64>,
     },
-    #[serde(rename = "blinds.posted")]
     BlindsPosted {
         sb: Blind,
         bb: Blind,
         antes: Vec<Blind>,
     },
     /// A private deal (`seat` + `hole`) or a public board deal (`street` +
-    /// `board`). Absent fields are omitted.
-    #[serde(rename = "cards.dealt")]
+    /// `board`). Absent fields are omitted on the wire.
     CardsDealt {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         seat: Option<Seat>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         hole: Option<Vec<String>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         street: Option<Street>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         board: Option<Vec<String>>,
     },
-    #[serde(rename = "action")]
     Action {
         seat: Seat,
         street: Street,
         action: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         amount: Option<u64>,
     },
-    #[serde(rename = "street.advanced")]
     StreetAdvanced {
         from: Street,
         to: Street,
         board: Vec<String>,
     },
-    #[serde(rename = "timeout")]
-    Timeout { seat: Seat, reason: TimeoutReason },
-    #[serde(rename = "showdown")]
+    Timeout {
+        seat: Seat,
+        reason: TimeoutReason,
+    },
     Showdown {
         reveals: Vec<Reveal>,
         pots: Pots,
         winners: Vec<Winner>,
     },
-    #[serde(rename = "hand.complete")]
     HandComplete {
         hand: HandNumber,
         winners: Vec<Winner>,
-        #[serde(deserialize_with = "deserialize_seat_stacks")]
         stacks: BTreeMap<Seat, u64>,
     },
-    #[serde(rename = "table.finished")]
-    TableFinished { reason: FinishReason },
+    TableFinished {
+        reason: FinishReason,
+    },
 }
 
 impl fmt::Debug for EventBody {
@@ -530,7 +520,9 @@ impl From<EngineEvent> for EventBody {
 /// JSON object keys are always strings, and the `#[serde(flatten)]` event
 /// envelope buffers map keys as strings. Without this, `BTreeMap<Seat, u64>`
 /// fails on both paths with `invalid type: string, expected usize`.
-fn deserialize_seat_stacks<'de, D>(deserializer: D) -> Result<BTreeMap<Seat, u64>, D::Error>
+pub(crate) fn deserialize_seat_stacks<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<Seat, u64>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {

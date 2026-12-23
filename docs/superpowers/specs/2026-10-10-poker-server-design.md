@@ -420,7 +420,11 @@ In-memory `TableState` and the log hold the **full truth**, so admin features
 server state into bytes for a connection:
 
 - `view_for(observer, &TableState) -> Snapshot` — perspective-scoped snapshot.
-- `event_for(observer, &Event) -> Event` — perspective-scoped event.
+- `event_for(observer, &Event) -> ProjectedEvent` — perspective-scoped event.
+  `ProjectedEvent` is the observer-scoped wire event and is lossless for its
+  observer (an owning player keeps its own hole cards); `PublicEvent` is the
+  stripped projection for history/replay (§10.2). Full-truth `Event` and
+  `EventBody` do not implement serialization.
 
 Both functions project the hand view pinned in §3.1; neither derives poker
 state the engine has not exposed. (v1 clarification: the view surface is
@@ -610,7 +614,9 @@ waiting → ready → in-hand → between-hands → (in-hand …) → finished
 
 - The document is a **public projection**: board, blinds, actions, stacks, and
   only the cards the rules exposed at showdown. Mucked/undisclosed hole cards
-  are never written.
+  are never written. Document events are `PublicEvent` values, which strip
+  `cards.dealt` hole cards on every construction and deserialization path;
+  `HandDocument.events` is `Vec<PublicEvent>`.
 - `params` are embedded so the file is self-describing and replayable without
   earlier hands.
 - **The table seed and derived hand seeds are never persisted** (they would let
