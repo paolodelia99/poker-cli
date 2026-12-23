@@ -159,6 +159,109 @@ fn illegal_action_carries_fresh_turn_and_legal_actions() {
 }
 
 #[test]
+fn legal_actions_is_empty_for_non_actable_seats() {
+    let t = FixtureEngine.new_hand(&params(vec![1000, 1000, 1000]), 7);
+    let t = FixtureEngine.apply(&t.hand, 1, Action::fold()).unwrap();
+    let empty = LegalActions {
+        fold: false,
+        check: false,
+        call: 0,
+        raise: None,
+        all_in: 0,
+    };
+    assert_eq!(FixtureEngine.legal_actions(&t.hand, 1), empty);
+    assert_eq!(FixtureEngine.legal_actions(&t.hand, 99), empty);
+
+    // All-in seat: seat 1 shoves and has no chips left.
+    let all_in = FixtureEngine.new_hand(&params(vec![1000, 1000]), 7);
+    let all_in = FixtureEngine
+        .apply(&all_in.hand, 1, Action::all_in())
+        .unwrap();
+    assert_eq!(all_in.hand.seats[0].status, SeatStatus::AllIn);
+    assert_eq!(FixtureEngine.legal_actions(&all_in.hand, 1), empty);
+
+    // Sitting-out seat: zero starting stack.
+    let sitting_out = FixtureEngine.new_hand(&params(vec![1000, 1000, 0]), 7);
+    assert_eq!(sitting_out.hand.seats[2].status, SeatStatus::SittingOut);
+    assert_eq!(FixtureEngine.legal_actions(&sitting_out.hand, 3), empty);
+}
+
+#[test]
+fn forced_fold_rejects_all_in_and_sitting_out_seats() {
+    // All-in seat: apply all-in on a short stack, then fold(&hand, seat) -> Err(IllegalAction).
+    let short = FixtureEngine.new_hand(&params(vec![50, 1000]), 7);
+    let short = FixtureEngine
+        .apply(&short.hand, 1, Action::all_in())
+        .unwrap();
+    assert_eq!(short.hand.seats[0].status, SeatStatus::AllIn);
+    assert!(matches!(
+        FixtureEngine.fold(&short.hand, 1),
+        Err(EngineError::IllegalAction(_))
+    ));
+
+    // Sitting-out seat: zero starting stack, then fold(&hand, seat) -> Err(IllegalAction).
+    let sitting_out = FixtureEngine.new_hand(&params(vec![1000, 1000, 0]), 7);
+    assert_eq!(sitting_out.hand.seats[2].status, SeatStatus::SittingOut);
+    assert!(matches!(
+        FixtureEngine.fold(&sitting_out.hand, 3),
+        Err(EngineError::IllegalAction(_))
+    ));
+}
+
+#[test]
+fn fold_error_paths_are_distinct() {
+    let t = FixtureEngine.new_hand(&params(vec![1000, 1000, 1000]), 7);
+    assert!(matches!(
+        FixtureEngine.fold(&t.hand, 99),
+        Err(EngineError::IllegalAction(_))
+    ));
+
+    let folded = FixtureEngine.fold(&t.hand, 1).unwrap();
+    assert_eq!(folded.hand.turn, Some(2)); // on-turn forced fold advances hand.turn
+    assert!(matches!(
+        FixtureEngine.fold(&folded.hand, 1),
+        Err(EngineError::IllegalAction(_))
+    ));
+
+    let heads_up = FixtureEngine.new_hand(&params(vec![1000, 1000]), 7);
+    let complete = FixtureEngine
+        .apply(&heads_up.hand, 1, Action::fold())
+        .unwrap();
+    assert!(matches!(
+        FixtureEngine.fold(&complete.hand, 2),
+        Err(EngineError::Complete)
+    ));
+
+    // Out-of-turn forced fold leaves hand.turn unchanged.
+    let t = FixtureEngine.new_hand(&params(vec![1000, 1000, 1000]), 7);
+    let out_of_turn = FixtureEngine.fold(&t.hand, 3).unwrap();
+    assert_eq!(out_of_turn.hand.turn, Some(1));
+}
+
+#[test]
+fn step_advances_an_open_round_by_one_transition() {
+    let t = FixtureEngine.new_hand(&params(vec![1000, 1000]), 7);
+    assert_eq!(t.hand.turn, Some(1)); // round open right after begin
+    let next = FixtureEngine.step(&t.hand);
+    assert!(!next.events.is_empty());
+    assert_ne!(next.hand, t.hand);
+    assert_eq!(next.hand.street, poker_server::protocol::Street::Flop);
+    let actions = next
+        .events
+        .iter()
+        .filter(|event| matches!(event, EngineEvent::Action { .. }))
+        .count();
+    assert_eq!(actions, 2);
+}
+
+#[test]
+fn short_big_blind_sets_current_bet_to_actual_posted_blind() {
+    let t = FixtureEngine.new_hand(&params(vec![1000, 4]), 7);
+    assert_eq!(t.hand.current_bet, 5); // sb=5, bb paid 4
+    assert_eq!(FixtureEngine.legal_actions(&t.hand, 1).call, 0);
+}
+
+#[test]
 fn hand_is_constructible_from_outside_the_engine_module() {
     let state = EngineState::fixture(10, Vec::new());
     let hand = Hand::new(

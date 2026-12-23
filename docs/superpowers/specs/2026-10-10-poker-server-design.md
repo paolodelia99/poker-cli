@@ -469,7 +469,12 @@ waiting → ready → in-hand → between-hands → (in-hand …) → finished
   auto-advance; the admin drives transitions with `step`. Manual flow disables
   the turn clock.
 - `step` advances exactly one engine transition and is meaningful only in
-  manual flow; in auto flow it is `illegal_action`.
+  manual flow; in auto flow it is `illegal_action`. (v1 clarification: when a
+  betting round is open, the engine `step` resolves the remaining decisions in
+  clockwise order from `hand.turn` — `check` when the seat's bet equals
+  `current_bet`, otherwise `call` — applying each through the normal action
+  path and emitting one `action` event per decision, then calls
+  `auto_advance`; when no seat is on turn it calls `auto_advance` directly.)
 
 ### 7.3 Seating, sitting out, and busting
 

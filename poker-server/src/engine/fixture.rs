@@ -22,6 +22,9 @@ use crate::protocol::{
 };
 
 /// Stateless fixture engine.
+///
+/// Known unimplemented limits: side pots, the short all-in re-raise
+/// restriction, and betting when only one seat has chips.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FixtureEngine;
 
@@ -105,23 +108,24 @@ impl Engine for FixtureEngine {
         }
 
         // Heads-up the button posts the small blind; otherwise the small blind
-        // is the next active seat after the button.
-        let active_count = active.len();
-        let sb_seat = if active_count == 2 && is_active(params.button) {
-            params.button
-        } else {
-            clockwise_after(params.button, count)
-                .find(|&seat| is_active(seat))
-                .unwrap_or(params.button)
-        };
+        // is the next seat after the button that can still act after antes.
+        let active_after_antes: Vec<Seat> = clockwise_after(params.button, count)
+            .filter(|&seat| hand.seats.get(seat - 1).is_some_and(can_act))
+            .collect();
+        let sb_seat =
+            if active_after_antes.len() == 2 && active_after_antes.contains(&params.button) {
+                params.button
+            } else {
+                active_after_antes.first().copied().unwrap_or(params.button)
+            };
         let bb_seat = clockwise_after(sb_seat, count)
-            .find(|&seat| is_active(seat) && seat != sb_seat)
+            .find(|&seat| active_after_antes.contains(&seat) && seat != sb_seat)
             .unwrap_or(sb_seat);
 
         let sb_paid = post_chips(&mut hand, sb_seat, params.sb, true);
         let bb_paid = post_chips(&mut hand, bb_seat, params.bb, true);
 
-        hand.current_bet = params.bb;
+        hand.current_bet = sb_paid.max(bb_paid);
         hand.min_raise_to = params.bb.saturating_mul(2);
         hand.turn = next_to_act(&hand, bb_seat);
 
@@ -172,15 +176,19 @@ impl Engine for FixtureEngine {
     }
 
     fn legal_actions(&self, hand: &Hand, seat: Seat) -> LegalActions {
-        let Some(player) = hand.seats.iter().find(|player| player.seat == seat) else {
-            return LegalActions {
-                fold: true,
-                check: false,
-                call: 0,
-                raise: None,
-                all_in: 0,
-            };
+        let empty = LegalActions {
+            fold: false,
+            check: false,
+            call: 0,
+            raise: None,
+            all_in: 0,
         };
+        let Some(player) = hand.seats.iter().find(|player| player.seat == seat) else {
+            return empty;
+        };
+        if !can_act(player) {
+            return empty;
+        }
 
         let call = hand
             .current_bet
@@ -329,10 +337,14 @@ impl Engine for FixtureEngine {
             return Err(EngineError::Complete);
         }
         let position = position_of(hand, seat)?;
-        if hand.seats[position].status == SeatStatus::Folded {
-            return Err(EngineError::IllegalAction(format!(
-                "seat {seat} has already folded"
-            )));
+        if !can_act(&hand.seats[position]) {
+            let reason = match hand.seats[position].status {
+                SeatStatus::Folded => format!("seat {seat} has already folded"),
+                SeatStatus::AllIn => format!("seat {seat} is all-in"),
+                SeatStatus::SittingOut => format!("seat {seat} is sitting out"),
+                SeatStatus::Active => format!("seat {seat} has no chips to fold"),
+            };
+            return Err(EngineError::IllegalAction(reason));
         }
 
         let mut next = hand.clone();
@@ -434,11 +446,36 @@ impl Engine for FixtureEngine {
     }
 
     fn step(&self, hand: &Hand) -> Transition {
-        self.auto_advance(hand)
+        let mut next = hand.clone();
+        let mut events = Vec::new();
+
+        while let Some(seat) = next.turn {
+            let Some(player) = next.seats.iter().find(|player| player.seat == seat) else {
+                break;
+            };
+            let action = if player.bet == next.current_bet {
+                Action::check()
+            } else {
+                Action::call()
+            };
+            let Ok(transition) = self.apply(&next, seat, action) else {
+                break;
+            };
+            next = transition.hand;
+            events.extend(transition.events);
+        }
+
+        let advanced = self.auto_advance(&next);
+        events.extend(advanced.events);
+        Transition {
+            hand: advanced.hand,
+            events,
+            phase: advanced.phase,
+        }
     }
 }
 
-/// Seats clockwise after `from`, excluding `from`, wrapping once.
+/// Seats clockwise after `from`, wrapping once and yielding `from` last.
 fn clockwise_after(from: Seat, count: usize) -> impl Iterator<Item = Seat> {
     (1..=count).map(move |offset| ((from - 1 + offset) % count) + 1)
 }
@@ -474,7 +511,7 @@ fn post_chips(hand: &mut Hand, seat: Seat, amount: u64, to_bet: bool) -> u64 {
     if to_bet {
         player.bet = player.bet.saturating_add(paid);
     }
-    if player.stack == 0 {
+    if paid > 0 && player.stack == 0 {
         player.status = SeatStatus::AllIn;
     }
     hand.pots.main = hand.pots.main.saturating_add(paid);
@@ -506,6 +543,11 @@ fn finish_after_action(mut hand: Hand, actor: Seat, mut events: Vec<EngineEvent>
 
 /// Award the whole pot to the last seat still in the hand.
 fn complete_by_fold(hand: &mut Hand) -> Vec<EngineEvent> {
+    // Defensive guard: callers complete only at one contender; never emit a
+    // completion with no winner or destroy chips if called with none.
+    if in_hand_count(hand) == 0 {
+        return Vec::new();
+    }
     let winner = hand
         .seats
         .iter()
