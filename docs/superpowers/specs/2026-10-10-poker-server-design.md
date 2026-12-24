@@ -125,7 +125,7 @@ calls:
 new_hand(params, seed)        -> Transition            // hand + begin/blind/deal events
 legal_actions(&Hand, seat)    -> LegalActions
 apply(&Hand, seat, action)    -> Result<Transition, EngineError>
-fold(&Hand, seat)             -> Transition            // forced fold seam (leave)
+fold(&Hand, seat)             -> Result<Transition, EngineError>  // forced fold seam (leave)
 auto_advance(&Hand)           -> Transition            // betting round closed
 step(&Hand)                   -> Transition            // one manual transition
 equity(input, iters, seed, exact) -> Equity
@@ -140,7 +140,9 @@ equity(input, iters, seed, exact) -> Equity
 - `leave` uses the forced `fold(hand, seat)` seam, which ignores turn order and
   folds that seat; it does not advance or consume another seat's turn. The
   resulting `action` (and possible `hand.complete`) events still come from the
-  engine.
+  engine. It is fallible: it returns `EngineError` when the seat cannot fold
+  (unknown seat, already folded, hand complete) rather than silently no-opping.
+  (v1 clarification: the forced-fold seam shares `apply`'s error type.)
 - The server reads exactly this **hand view** from `Hand`:
   `street`, `board`, `pots`, `button`, `current_bet`, `min_raise_to`, `turn`,
   and per seat `stack`, `bet`, `status`, `hole`, `last_action`, `acted`. It
@@ -374,6 +376,10 @@ increments the table's monotonic `seq`, which is assigned **only by the table
 actor**. The snapshot's `seq`, `feed --since`, the `wait` cursor, and
 `choose --if-seq` all share this counter.
 
+(v1 clarification: the canonical log is not truncated in v1; slow subscribers
+are bounded by the per-subscriber broadcast channel and `stale` resync (§5.5),
+and `feed` replay streams the backlog in bounded chunks.)
+
 Event types and their producers:
 
 | Producer | Events |
@@ -418,7 +424,11 @@ In-memory `TableState` and the log hold the **full truth**, so admin features
 server state into bytes for a connection:
 
 - `view_for(observer, &TableState) -> Snapshot` — perspective-scoped snapshot.
-- `event_for(observer, &Event) -> Event` — perspective-scoped event.
+- `event_for(observer, &Event) -> ProjectedEvent` — perspective-scoped event.
+  `ProjectedEvent` is the observer-scoped wire event and is lossless for its
+  observer (an owning player keeps its own hole cards); `PublicEvent` is the
+  stripped projection for history/replay (§10.2). Full-truth `Event` and
+  `EventBody` do not implement serialization.
 
 Both functions project the hand view pinned in §3.1; neither derives poker
 state the engine has not exposed. (v1 clarification: the view surface is
@@ -467,7 +477,12 @@ waiting → ready → in-hand → between-hands → (in-hand …) → finished
   auto-advance; the admin drives transitions with `step`. Manual flow disables
   the turn clock.
 - `step` advances exactly one engine transition and is meaningful only in
-  manual flow; in auto flow it is `illegal_action`.
+  manual flow; in auto flow it is `illegal_action`. (v1 clarification: when a
+  betting round is open, the engine `step` resolves the remaining decisions in
+  clockwise order from `hand.turn` — `check` when the seat's bet equals
+  `current_bet`, otherwise `call` — applying each through the normal action
+  path and emitting one `action` event per decision, then calls
+  `auto_advance`; when no seat is on turn it calls `auto_advance` directly.)
 
 ### 7.3 Seating, sitting out, and busting
 
@@ -603,7 +618,9 @@ waiting → ready → in-hand → between-hands → (in-hand …) → finished
 
 - The document is a **public projection**: board, blinds, actions, stacks, and
   only the cards the rules exposed at showdown. Mucked/undisclosed hole cards
-  are never written.
+  are never written. Document events are `PublicEvent` values, which strip
+  `cards.dealt` hole cards on every construction and deserialization path;
+  `HandDocument.events` is `Vec<PublicEvent>`.
 - `params` are embedded so the file is self-describing and replayable without
   earlier hands.
 - **The table seed and derived hand seeds are never persisted** (they would let

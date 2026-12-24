@@ -244,8 +244,11 @@ is table control, not a virtual player.)
 | `feed [--since ID] [--types LIST] [--timeout D]` | Stream the table's event log (§7.2). |
 
 **`choose` grammar and amount semantics.** `raise` takes a positional amount
-meaning **raise *to* that total**; `--by N` means raise *by* `N`. The CLI
-performs shape parsing only; the engine decides legality. Examples:
+meaning **raise *to* that total**; `--by N` means raise *by* `N`.
+
+`--by N` is relative to the table's current bet, not to the caller's own street bet: `target = current_bet + N`, still subject to the engine's minimum raise and the caller's stack. A caller who already has chips in this street (a blind, a call) gets the same target as a caller with nothing in.
+
+The CLI performs shape parsing only; the engine decides legality. Examples:
 
 ```
 poker-cli choose fold
