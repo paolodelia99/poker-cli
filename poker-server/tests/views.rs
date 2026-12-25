@@ -12,6 +12,20 @@ fn table_with_two_players() -> TableState {
     state
 }
 
+fn seeded_table() -> TableState {
+    let mut state = TableState::new(
+        StartOptions {
+            table: "hero".into(),
+            seed: Some(0x0123_4567_89ab_cdef),
+            ..StartOptions::default()
+        },
+        Arc::new(FixtureEngine),
+    );
+    state.join(Some(1), "alice").unwrap();
+    state.join(Some(2), "bob").unwrap();
+    state
+}
+
 #[test]
 fn player_snapshot_has_private_you_and_public_seats() {
     let state = table_with_two_players();
@@ -90,6 +104,80 @@ fn status_is_public_and_carries_no_hole_cards() {
     let bytes = serde_json::to_string(&views::view_status(&state)).unwrap();
     assert!(!bytes.contains("\"hole\""));
     assert!(bytes.contains("\"schema\":\"poker.status/1\""));
+}
+
+#[test]
+fn snapshot_wire_shape_is_exact_json() {
+    let mut state = seeded_table();
+    state.start_hand().unwrap();
+    let spectator = serde_json::to_string(&views::view_for(&Observer::Spectator, &state)).unwrap();
+    assert_eq!(
+        spectator,
+        r#"{"schema":"poker.snapshot/1","seq":7,"revealed":false,"table":"hero","hand":1,"street":"preflop","board":[],"pots":{"main":15,"side":[]},"button":1,"blinds":{"sb":5,"bb":10,"ante":0},"current_bet":10,"min_raise_to":20,"turn":{"seat":1,"deadline_ms":null},"seats":[{"seat":1,"name":"alice","stack":995,"bet":5,"status":"active","last_action":null},{"seat":2,"name":"bob","stack":990,"bet":10,"status":"active","last_action":null}],"history":[],"events":[{"schema":"poker.event/1","seq":1,"type":"table.created","seats":6,"sb":5,"bb":10,"ante":0,"button":1,"stacks":{"1":1000,"2":1000,"3":1000,"4":1000,"5":1000,"6":1000},"flow":"auto"},{"schema":"poker.event/1","seq":2,"type":"seat.joined","seat":1,"name":"alice","stack":1000},{"schema":"poker.event/1","seq":3,"type":"seat.joined","seat":2,"name":"bob","stack":1000},{"schema":"poker.event/1","seq":4,"type":"hand.begin","hand":1,"button":1,"seats":[{"seat":1,"stack":1000},{"seat":2,"stack":1000},{"seat":3,"stack":0},{"seat":4,"stack":0},{"seat":5,"stack":0},{"seat":6,"stack":0}],"stacks":{"1":1000,"2":1000,"3":0,"4":0,"5":0,"6":0}},{"schema":"poker.event/1","seq":5,"type":"blinds.posted","sb":{"seat":1,"amount":5},"bb":{"seat":2,"amount":10},"antes":[]},{"schema":"poker.event/1","seq":6,"type":"cards.dealt","seat":2},{"schema":"poker.event/1","seq":7,"type":"cards.dealt","seat":1}]}"#
+    );
+
+    let player = serde_json::to_string(&views::view_for(&Observer::Player(1), &state)).unwrap();
+    assert_eq!(
+        player,
+        r#"{"schema":"poker.snapshot/1","seq":7,"revealed":false,"table":"hero","hand":1,"street":"preflop","board":[],"pots":{"main":15,"side":[]},"button":1,"blinds":{"sb":5,"bb":10,"ante":0},"current_bet":10,"min_raise_to":20,"turn":{"seat":1,"deadline_ms":null},"you":{"seat":1,"name":"alice","stack":995,"hole":["Ad","Tc"],"bet_this_street":5,"status":"active","legal_actions":{"fold":true,"check":false,"call":5,"raise":{"min":20,"max":1000},"all_in":1000}},"seats":[{"seat":1,"name":"alice","stack":995,"bet":5,"status":"active","last_action":null},{"seat":2,"name":"bob","stack":990,"bet":10,"status":"active","last_action":null}],"history":[],"events":[{"schema":"poker.event/1","seq":1,"type":"table.created","seats":6,"sb":5,"bb":10,"ante":0,"button":1,"stacks":{"1":1000,"2":1000,"3":1000,"4":1000,"5":1000,"6":1000},"flow":"auto"},{"schema":"poker.event/1","seq":2,"type":"seat.joined","seat":1,"name":"alice","stack":1000},{"schema":"poker.event/1","seq":3,"type":"seat.joined","seat":2,"name":"bob","stack":1000},{"schema":"poker.event/1","seq":4,"type":"hand.begin","hand":1,"button":1,"seats":[{"seat":1,"stack":1000},{"seat":2,"stack":1000},{"seat":3,"stack":0},{"seat":4,"stack":0},{"seat":5,"stack":0},{"seat":6,"stack":0}],"stacks":{"1":1000,"2":1000,"3":0,"4":0,"5":0,"6":0}},{"schema":"poker.event/1","seq":5,"type":"blinds.posted","sb":{"seat":1,"amount":5},"bb":{"seat":2,"amount":10},"antes":[]},{"schema":"poker.event/1","seq":6,"type":"cards.dealt","seat":2},{"schema":"poker.event/1","seq":7,"type":"cards.dealt","seat":1,"hole":["Ad","Tc"]}]}"#
+    );
+}
+
+#[test]
+fn status_wire_shape_is_exact_json() {
+    let idle = seeded_table();
+    assert_eq!(
+        serde_json::to_string(&views::view_status(&idle)).unwrap(),
+        r#"{"schema":"poker.status/1","seq":3,"table":"hero","hand":0,"street":"preflop","seats":[{"seat":1,"name":"alice","stack":1000,"bet":0,"position":"BTN","status":"active","last_action":null},{"seat":2,"name":"bob","stack":1000,"bet":0,"position":"BB","status":"active","last_action":null}]}"#
+    );
+
+    let mut started = seeded_table();
+    started.start_hand().unwrap();
+    assert_eq!(
+        serde_json::to_string(&views::view_status(&started)).unwrap(),
+        r#"{"schema":"poker.status/1","seq":7,"table":"hero","hand":1,"street":"preflop","turn":{"seat":1},"seats":[{"seat":1,"name":"alice","stack":995,"bet":5,"position":"BTN","status":"active","last_action":null},{"seat":2,"name":"bob","stack":990,"bet":10,"position":"BB","status":"active","last_action":null}]}"#
+    );
+}
+
+#[test]
+fn table_summary_wire_shape_is_exact_json() {
+    let idle = seeded_table();
+    assert_eq!(
+        serde_json::to_string(&views::table_summary(&idle)).unwrap(),
+        r#"{"id":"hero","seats":6,"occupied":2,"state":"ready"}"#
+    );
+
+    let mut started = seeded_table();
+    started.start_hand().unwrap();
+    assert_eq!(
+        serde_json::to_string(&views::table_summary(&started)).unwrap(),
+        r#"{"id":"hero","seats":6,"occupied":2,"state":"in-hand","turn":{"seat":1}}"#
+    );
+}
+
+#[test]
+fn mid_hand_flags_follow_in_hand_lifecycle() {
+    let mut state = table_with_two_players();
+    state.start_hand().unwrap();
+    state.join(None, "carol").unwrap();
+    assert!(state.seats[2].pending_join);
+
+    // A present hand alone does not make a seat mid-hand; lifecycle does.
+    state.lifecycle = Lifecycle::BetweenHands;
+    let joined = state.join(None, "dave").unwrap();
+    assert!(!state.seats[joined - 1].pending_join);
+    state.leave(2).unwrap();
+    assert!(state.seats[1].name.is_none());
+}
+
+#[test]
+fn leave_during_in_hand_folds_and_defers_removal() {
+    let mut state = table_with_two_players();
+    state.start_hand().unwrap();
+    state.leave(2).unwrap();
+    assert_eq!(state.seats[1].name.as_deref(), Some("bob"));
+    assert!(state.seats[1].sitting_out);
+    assert!(state.seats[1].pending_leave);
 }
 
 #[test]

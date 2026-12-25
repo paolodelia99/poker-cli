@@ -17,7 +17,7 @@ use crate::events::Event;
 use crate::protocol::{
     ActionRecord, Blind, Blinds, EventBody, FinishReason, Flow, HandNumber, Pots, RedactedHole,
     Reveal, Seat, SeatStack, SeatStatus, SeatView, Snapshot, Status, StatusSeat, Street,
-    TableSummary, TimeoutReason, Turn, Winner, You,
+    TableSummary, TimeoutReason, Turn, TurnRef, Winner, You,
 };
 use crate::table::{SeatSlot, TableState};
 
@@ -704,7 +704,7 @@ pub fn view_status(state: &TableState) -> Status {
         table: state.id.clone(),
         hand: state.hand_number,
         street: hand.map_or(Street::Preflop, |hand| hand.street),
-        turn: hand.and_then(|hand| hand.turn),
+        turn: hand.and_then(|hand| hand.turn).map(|seat| TurnRef { seat }),
         seats,
     }
 }
@@ -720,7 +720,11 @@ pub fn table_summary(state: &TableState) -> TableSummary {
             .filter(|slot| slot.name.is_some())
             .count(),
         state: state.lifecycle,
-        turn: state.hand.as_ref().and_then(|hand| hand.turn),
+        turn: state
+            .hand
+            .as_ref()
+            .and_then(|hand| hand.turn)
+            .map(|seat| TurnRef { seat }),
     }
 }
 

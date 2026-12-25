@@ -183,6 +183,15 @@ pub struct Turn {
     pub deadline_ms: Option<u64>,
 }
 
+/// The seat on turn without clock details, as public digests report it.
+///
+/// Serialized as `{"seat": N}` so `poker.status/1` and `poker.tables/1` agree
+/// with the snapshot/error `turn` object instead of a bare seat number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnRef {
+    pub seat: Seat,
+}
+
 /// Engine-computed menu for the calling seat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LegalActions {
@@ -296,7 +305,7 @@ pub struct Status {
     pub hand: HandNumber,
     pub street: Street,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn: Option<Seat>,
+    pub turn: Option<TurnRef>,
     pub seats: Vec<StatusSeat>,
 }
 
@@ -308,7 +317,7 @@ pub struct TableSummary {
     pub occupied: usize,
     pub state: Lifecycle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn: Option<Seat>,
+    pub turn: Option<TurnRef>,
 }
 
 /// The `poker.tables/1` listing.

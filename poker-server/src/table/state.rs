@@ -245,7 +245,7 @@ impl TableState {
         slot.kind = Some(OccupantKind::Human);
         slot.stack = self.options.stack;
         slot.sitting_out = false;
-        slot.pending_join = self.hand.is_some();
+        slot.pending_join = self.lifecycle == Lifecycle::InHand;
         slot.pending_leave = false;
         slot.timebank_ms = self.options.timebank_ms;
 
@@ -277,7 +277,7 @@ impl TableState {
         slot.kind = Some(OccupantKind::Bot);
         slot.stack = self.options.stack;
         slot.sitting_out = false;
-        slot.pending_join = self.hand.is_some();
+        slot.pending_join = self.lifecycle == Lifecycle::InHand;
         slot.pending_leave = false;
 
         self.log.append(EventBody::SeatJoined {
@@ -297,13 +297,15 @@ impl TableState {
             return Err(ErrorBody::not_found(format!("no such seat: {seat}")));
         }
 
-        if let Some(hand) = self.hand.clone() {
-            if hand.phase == Phase::Betting {
-                if let Ok(transition) = self.engine.fold(&hand, seat) {
-                    for event in transition.events {
-                        self.log.append(EventBody::from(event));
+        if self.lifecycle == Lifecycle::InHand {
+            if let Some(hand) = self.hand.clone() {
+                if hand.phase == Phase::Betting {
+                    if let Ok(transition) = self.engine.fold(&hand, seat) {
+                        for event in transition.events {
+                            self.log.append(EventBody::from(event));
+                        }
+                        self.hand = Some(transition.hand);
                     }
-                    self.hand = Some(transition.hand);
                 }
             }
             let slot = &mut self.seats[seat - 1];
