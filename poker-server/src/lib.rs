@@ -10,6 +10,8 @@ pub mod errors;
 pub mod events;
 pub mod persistence;
 pub mod protocol;
+pub mod table;
+pub mod tokens;
 pub mod views;
 
 pub use config::{default_socket_path, Config};
