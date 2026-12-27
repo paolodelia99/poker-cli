@@ -12,9 +12,9 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 
 use crate::engine::{Engine, Hand, HandParams, Phase};
-use crate::errors::ErrorBody;
+use crate::errors::{ErrorBody, ErrorCode};
 use crate::events::EventLog;
-use crate::protocol::{EventBody, FinishReason, Flow, HandNumber, Lifecycle, Seat, TableId};
+use crate::protocol::{EventBody, FinishReason, Flow, HandNumber, Lifecycle, Seat, TableId, Turn};
 
 /// Options that pin a table at creation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -267,8 +267,11 @@ impl TableState {
         let ordinal = self
             .seats
             .iter()
-            .filter(|slot| slot.kind == Some(OccupantKind::Bot))
-            .count()
+            .filter_map(|slot| slot.name.as_deref())
+            .filter_map(|name| name.strip_prefix("bot-"))
+            .filter_map(|ordinal| ordinal.parse::<usize>().ok())
+            .max()
+            .unwrap_or(0)
             + 1;
         let name = format!("bot-{ordinal}");
 
@@ -279,6 +282,7 @@ impl TableState {
         slot.sitting_out = false;
         slot.pending_join = self.lifecycle == Lifecycle::InHand;
         slot.pending_leave = false;
+        slot.timebank_ms = self.options.timebank_ms;
 
         self.log.append(EventBody::SeatJoined {
             seat: target,
@@ -298,8 +302,13 @@ impl TableState {
         }
 
         if self.lifecycle == Lifecycle::InHand {
+            if self.seats[seat - 1].pending_leave {
+                return Ok(());
+            }
             if let Some(hand) = self.hand.clone() {
                 if hand.phase == Phase::Betting {
+                    // A seat that already folded or is all-in cannot fold again;
+                    // leave still defers removal until the hand finishes.
                     if let Ok(transition) = self.engine.fold(&hand, seat) {
                         for event in transition.events {
                             self.log.append(EventBody::from(event));
@@ -359,9 +368,13 @@ impl TableState {
 
     /// Recompute `waiting`/`ready` from the current active seats.
     ///
-    /// A live hand and a finished table are never re-labelled here.
+    /// A live hand, the between-hands state, and a finished table are never
+    /// re-labelled here.
     pub fn refresh_lifecycle(&mut self) {
-        if matches!(self.lifecycle, Lifecycle::InHand | Lifecycle::Finished) {
+        if matches!(
+            self.lifecycle,
+            Lifecycle::InHand | Lifecycle::BetweenHands | Lifecycle::Finished
+        ) {
             return;
         }
         self.lifecycle = if self.active_seats().len() >= 2 {
@@ -375,16 +388,10 @@ impl TableState {
     pub fn start_hand(&mut self) -> Result<(), ErrorBody> {
         self.ensure_not_finished()?;
         if self.lifecycle == Lifecycle::InHand {
-            return Err(ErrorBody::new(
-                crate::errors::ErrorCode::IllegalAction,
-                "a hand is already in progress",
-            ));
+            return Err(self.illegal_action("a hand is already in progress"));
         }
         if self.active_seats().len() < 2 {
-            return Err(ErrorBody::new(
-                crate::errors::ErrorCode::IllegalAction,
-                "at least two active seats are required to begin",
-            ));
+            return Err(self.illegal_action("at least two active seats are required to begin"));
         }
 
         let hand = self.hand_number + 1;
@@ -445,8 +452,8 @@ impl TableState {
     }
 
     fn occupied(&self, seat: Seat) -> bool {
-        self.seats
-            .get(seat.saturating_sub(1))
+        seat.checked_sub(1)
+            .and_then(|index| self.seats.get(index))
             .is_some_and(SeatSlot::occupied)
     }
 
@@ -460,11 +467,32 @@ impl TableState {
     fn ensure_not_finished(&self) -> Result<(), ErrorBody> {
         if self.lifecycle == Lifecycle::Finished {
             return Err(ErrorBody::new(
-                crate::errors::ErrorCode::TableFinished,
+                ErrorCode::TableFinished,
                 "table is finished",
             ));
         }
         Ok(())
+    }
+
+    /// An `illegal_action` for a `begin`-level refusal, carrying the current
+    /// `seq` and the live turn (if any) as correction context.
+    fn illegal_action(&self, message: impl Into<String>) -> ErrorBody {
+        let turn = self
+            .hand
+            .as_ref()
+            .filter(|_| self.lifecycle == Lifecycle::InHand)
+            .and_then(|hand| hand.turn)
+            .map(|seat| Turn {
+                seat,
+                deadline_ms: None,
+            });
+        ErrorBody::correctable(
+            ErrorCode::IllegalAction,
+            message,
+            self.log.last_seq(),
+            turn,
+            None,
+        )
     }
 }
 

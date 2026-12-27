@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use poker_server::engine::FixtureEngine;
-use poker_server::protocol::{Lifecycle, Snapshot};
+use poker_server::errors::ErrorCode;
+use poker_server::protocol::{Lifecycle, SeatStatus, Snapshot};
 use poker_server::table::{StartOptions, TableState};
 use poker_server::views::{self, Observer};
 
@@ -185,6 +186,147 @@ fn lifecycle_is_ready_at_two_active_seats() {
     let mut state = table_with_two_players();
     state.refresh_lifecycle();
     assert_eq!(state.lifecycle, Lifecycle::Ready);
+}
+
+#[test]
+fn start_hand_errors_are_correctable_not_panics() {
+    let mut started = table_with_two_players();
+    started.start_hand().unwrap();
+    let seq = started.log.last_seq();
+    let err = started.start_hand().unwrap_err();
+    assert_eq!(err.code, ErrorCode::IllegalAction);
+    assert_eq!(err.seq, Some(seq));
+    assert_eq!(err.turn.expect("live turn").seat, 1);
+    assert!(err.legal_actions.is_none());
+
+    let mut waiting = TableState::new(StartOptions::default(), Arc::new(FixtureEngine));
+    waiting.join(Some(1), "alice").unwrap();
+    let err = waiting.start_hand().unwrap_err();
+    assert_eq!(err.code, ErrorCode::IllegalAction);
+    assert_eq!(err.seq, Some(waiting.log.last_seq()));
+    assert!(err.turn.is_none());
+}
+
+#[test]
+fn seat_zero_is_not_found_not_a_panic() {
+    let mut state = table_with_two_players();
+    assert_eq!(state.leave(0).unwrap_err().code, ErrorCode::NotFound);
+    assert_eq!(state.sit_out(0).unwrap_err().code, ErrorCode::NotFound);
+    assert_eq!(state.sit_in(0).unwrap_err().code, ErrorCode::NotFound);
+}
+
+#[test]
+fn lifecycle_mutations_preserve_between_hands() {
+    let mut state = table_with_two_players();
+    state.start_hand().unwrap();
+    state.lifecycle = Lifecycle::BetweenHands;
+
+    state.join(None, "carol").unwrap();
+    assert_eq!(state.lifecycle, Lifecycle::BetweenHands);
+    state.sit_out(2).unwrap();
+    assert_eq!(state.lifecycle, Lifecycle::BetweenHands);
+    state.sit_in(2).unwrap();
+    assert_eq!(state.lifecycle, Lifecycle::BetweenHands);
+    state.leave(2).unwrap();
+    assert_eq!(state.lifecycle, Lifecycle::BetweenHands);
+}
+
+#[test]
+fn between_hands_new_occupant_does_not_inherit_previous_hand_rows() {
+    let mut state = seeded_table();
+    state.start_hand().unwrap();
+    state.lifecycle = Lifecycle::BetweenHands;
+    state.leave(2).unwrap();
+    assert!(state.seats[1].name.is_none());
+    state.join(Some(2), "carol").unwrap();
+
+    let snap = views::view_for(&Observer::Player(2), &state);
+    let you = snap.you.as_ref().expect("player you");
+    assert_eq!(you.name, "carol");
+    assert_eq!(you.stack, 1000);
+    assert!(
+        you.hole.is_none(),
+        "carol inherited the prior occupant's hole"
+    );
+    assert!(you.legal_actions.is_none());
+    assert_eq!(you.status, SeatStatus::Active);
+    assert_eq!(you.bet_this_street, 0);
+
+    let seat = snap.seats.iter().find(|s| s.seat == 2).unwrap();
+    assert_eq!(seat.name, "carol");
+    assert_eq!(seat.stack, 1000);
+    assert!(seat.hole.is_none());
+    assert_eq!(seat.status, SeatStatus::Active);
+
+    let admin = views::view_for(&Observer::Admin { reveal: true }, &state);
+    assert!(admin.seats.iter().all(|s| s.hole.is_none()));
+
+    let status = views::view_status(&state);
+    let status_seat = status.seats.iter().find(|s| s.seat == 2).unwrap();
+    assert_eq!(status_seat.name, "carol");
+    assert_eq!(status_seat.stack, 1000);
+    assert_eq!(status_seat.bet, 0);
+    assert_eq!(status_seat.status, SeatStatus::Active);
+    assert!(status.turn.is_none());
+    assert!(views::table_summary(&state).turn.is_none());
+}
+
+#[test]
+fn mid_hand_joiner_is_sitting_out_until_next_hand() {
+    let mut state = table_with_two_players();
+    state.start_hand().unwrap();
+    let seat = state.join(None, "carol").unwrap();
+    assert!(state.seats[seat - 1].pending_join);
+
+    let snap = views::view_for(&Observer::Player(seat), &state);
+    let you = snap.you.as_ref().unwrap();
+    assert_eq!(you.stack, 1000);
+    assert!(you.hole.is_none());
+    assert!(you.legal_actions.is_none());
+    assert_eq!(you.status, SeatStatus::SittingOut);
+
+    let seat_view = snap.seats.iter().find(|s| s.seat == seat).unwrap();
+    assert_eq!(seat_view.stack, 1000);
+    assert_eq!(seat_view.status, SeatStatus::SittingOut);
+    assert!(seat_view.hole.is_none());
+
+    let status = views::view_status(&state);
+    let status_seat = status.seats.iter().find(|s| s.seat == seat).unwrap();
+    assert_eq!(status_seat.status, SeatStatus::SittingOut);
+    assert_eq!(status_seat.stack, 1000);
+}
+
+#[test]
+fn bots_are_named_by_ordinal_and_inherit_timebank() {
+    let mut state = TableState::new(
+        StartOptions {
+            bots: 2,
+            timebank_ms: 5_000,
+            ..StartOptions::default()
+        },
+        Arc::new(FixtureEngine),
+    );
+    assert_eq!(state.lifecycle, Lifecycle::Ready);
+    assert_eq!(state.seats[0].name.as_deref(), Some("bot-1"));
+    assert_eq!(state.seats[1].name.as_deref(), Some("bot-2"));
+    assert_eq!(state.seats[0].timebank_ms, 5_000);
+    assert_eq!(state.seats[1].timebank_ms, 5_000);
+
+    state.leave(1).unwrap();
+    let seat = state.add_bot().unwrap();
+    assert_eq!(seat, 1);
+    assert_eq!(state.seats[0].name.as_deref(), Some("bot-3"));
+    assert_eq!(state.seats[0].timebank_ms, 5_000);
+}
+
+#[test]
+fn repeated_mid_hand_leave_is_idempotent() {
+    let mut state = table_with_two_players();
+    state.start_hand().unwrap();
+    state.leave(2).unwrap();
+    let seq = state.log.last_seq();
+    state.leave(2).unwrap();
+    assert_eq!(state.log.last_seq(), seq);
 }
 
 #[test]

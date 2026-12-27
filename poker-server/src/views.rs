@@ -12,12 +12,12 @@ use serde::de::Deserializer;
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
-use crate::engine::Phase;
+use crate::engine::{Hand, Phase};
 use crate::events::Event;
 use crate::protocol::{
-    ActionRecord, Blind, Blinds, EventBody, FinishReason, Flow, HandNumber, Pots, RedactedHole,
-    Reveal, Seat, SeatStack, SeatStatus, SeatView, Snapshot, Status, StatusSeat, Street,
-    TableSummary, TimeoutReason, Turn, TurnRef, Winner, You,
+    ActionRecord, Blind, Blinds, EventBody, FinishReason, Flow, HandNumber, Lifecycle, Pots,
+    RedactedHole, Reveal, Seat, SeatStack, SeatStatus, SeatView, Snapshot, Status, StatusSeat,
+    Street, TableSummary, TimeoutReason, Turn, TurnRef, Winner, You,
 };
 use crate::table::{SeatSlot, TableState};
 
@@ -589,7 +589,7 @@ impl Serialize for ProjectedSnapshot {
 /// of a spectator or a player.
 pub fn view_for(observer: &Observer, state: &TableState) -> ProjectedSnapshot {
     let reveal = matches!(observer, Observer::Admin { reveal: true });
-    let hand = state.hand.as_ref();
+    let hand = live_hand(state);
     let board = hand
         .map(|hand| hand.board.iter().map(Card::display).collect())
         .unwrap_or_default();
@@ -610,7 +610,7 @@ pub fn view_for(observer: &Observer, state: &TableState) -> ProjectedSnapshot {
         .iter()
         .filter(|slot| slot.name.is_some())
         .map(|slot| {
-            let row = hand.and_then(|hand| row_for(hand, slot.seat));
+            let row = hand.and_then(|hand| row_for(hand, slot));
             let hole = if reveal {
                 row.and_then(|row| row.hole).map(card_strings)
             } else {
@@ -634,7 +634,7 @@ pub fn view_for(observer: &Observer, state: &TableState) -> ProjectedSnapshot {
             .iter()
             .find(|slot| slot.seat == *seat && slot.name.is_some())
             .map(|slot| {
-                let row = hand.and_then(|hand| row_for(hand, slot.seat));
+                let row = hand.and_then(|hand| row_for(hand, slot));
                 let legal_actions = hand
                     .filter(|hand| hand.phase == Phase::Betting && row.is_some())
                     .map(|hand| state.engine.legal_actions(hand, slot.seat));
@@ -678,14 +678,14 @@ pub fn view_for(observer: &Observer, state: &TableState) -> ProjectedSnapshot {
 
 /// Build the public `poker.status/1` digest.
 pub fn view_status(state: &TableState) -> Status {
-    let hand = state.hand.as_ref();
+    let hand = live_hand(state);
     let positions = position_labels(state);
     let seats = state
         .seats
         .iter()
         .filter(|slot| slot.name.is_some())
         .map(|slot| {
-            let row = hand.and_then(|hand| row_for(hand, slot.seat));
+            let row = hand.and_then(|hand| row_for(hand, slot));
             StatusSeat {
                 seat: slot.seat,
                 name: slot.name.clone().unwrap_or_default(),
@@ -720,16 +720,30 @@ pub fn table_summary(state: &TableState) -> TableSummary {
             .filter(|slot| slot.name.is_some())
             .count(),
         state: state.lifecycle,
-        turn: state
-            .hand
-            .as_ref()
+        turn: live_hand(state)
             .and_then(|hand| hand.turn)
             .map(|seat| TurnRef { seat }),
     }
 }
 
-fn row_for(hand: &crate::engine::Hand, seat: Seat) -> Option<&crate::engine::SeatHand> {
-    hand.seats.iter().find(|row| row.seat == seat)
+/// The hand currently in progress, if any.
+///
+/// A completed `state.hand` may linger between hands for button rotation; it
+/// must not enrich seats or observers after a seat has been vacated and
+/// reused, or the new occupant would inherit the prior occupant's hole cards.
+fn live_hand(state: &TableState) -> Option<&Hand> {
+    if state.lifecycle == Lifecycle::InHand {
+        state.hand.as_ref()
+    } else {
+        None
+    }
+}
+
+fn row_for<'a>(hand: &'a Hand, slot: &SeatSlot) -> Option<&'a crate::engine::SeatHand> {
+    if slot.pending_join {
+        return None;
+    }
+    hand.seats.iter().find(|row| row.seat == slot.seat)
 }
 
 fn card_strings(hole: [Card; 2]) -> Vec<String> {
@@ -737,7 +751,7 @@ fn card_strings(hole: [Card; 2]) -> Vec<String> {
 }
 
 fn slot_status(slot: &SeatSlot) -> SeatStatus {
-    if slot.sitting_out {
+    if slot.sitting_out || slot.pending_join {
         SeatStatus::SittingOut
     } else {
         SeatStatus::Active
@@ -776,7 +790,7 @@ fn recent_events(observer: &Observer, state: &TableState) -> Vec<ProjectedEvent>
 
 /// Position labels keyed by seat, clockwise from the button.
 fn position_labels(state: &TableState) -> BTreeMap<Seat, String> {
-    let hand = state.hand.as_ref();
+    let hand = live_hand(state);
     let (button, count) = hand.map_or((state.options.button, state.options.seats), |hand| {
         (hand.button, hand.seats.len())
     });
