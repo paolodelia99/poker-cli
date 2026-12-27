@@ -45,7 +45,7 @@ pub enum Need {
 /// In-memory token registry. Tokens are opaque and never derived from identity.
 #[derive(Debug, Default)]
 pub struct TokenStore {
-    tokens: RwLock<HashMap<String, Identity>>,
+    entries: RwLock<HashMap<String, Identity>>,
 }
 
 impl TokenStore {
@@ -71,7 +71,7 @@ impl TokenStore {
                 token.push(HEX[(byte & 0x0f) as usize] as char);
             }
 
-            let mut tokens = self.tokens.write().expect("token store poisoned");
+            let mut tokens = self.entries.write().expect("token store poisoned");
             if !tokens.contains_key(&token) {
                 tokens.insert(token.clone(), identity.clone());
                 return token;
@@ -81,7 +81,7 @@ impl TokenStore {
 
     /// Resolve a token to its identity, or `None` if it was never issued.
     pub fn lookup(&self, token: &str) -> Option<Identity> {
-        self.tokens
+        self.entries
             .read()
             .expect("token store poisoned")
             .get(token)
