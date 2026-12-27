@@ -426,10 +426,9 @@ pub fn correctable_error(
     let (code, has_menu) = match &err {
         EngineError::NotYourTurn { .. } => (ErrorCode::NotYourTurn, true),
         EngineError::IllegalAction(_) => (ErrorCode::IllegalAction, true),
-        // Provisional ruling: "hand is complete" is not `table_finished`.
-        // Treating it as `not_your_turn` with `turn: null` is the least-wrong
-        // option until the spec says otherwise.
-        EngineError::Complete => (ErrorCode::NotYourTurn, false),
+        // A completed hand has no live menu to correct against (server spec
+        // §11, v1 clarification).
+        EngineError::Complete => (ErrorCode::IllegalAction, false),
     };
     ErrorBody::correctable(
         code,

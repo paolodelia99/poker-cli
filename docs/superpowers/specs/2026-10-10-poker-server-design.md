@@ -659,7 +659,10 @@ exit codes.
 
 `no_session` (3) and `unreachable` (4) are produced client-side and never
 appear on the wire. `illegal_action`, `not_your_turn`, and `stale` always carry
-the context needed to correct the call.
+the context needed to correct the call. (v1 clarification: when no hand is in
+progress, or the hand is already complete, `choose` returns `illegal_action`
+with the current `seq` and omits `turn` and `legal_actions`, because there is
+no live menu to correct against.)
 
 ---
 
