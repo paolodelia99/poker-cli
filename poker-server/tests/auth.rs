@@ -91,3 +91,16 @@ fn role_matrix() {
         ErrorCode::Auth
     );
 }
+
+#[test]
+fn token_store_debug_redacts_tokens() {
+    let store = TokenStore::new();
+    let token = store.issue(Identity {
+        table: "hero".into(),
+        seat: Some(1),
+        role: Role::Player,
+    });
+    let debug = format!("{store:?}");
+    assert!(debug.contains("TokenStore"));
+    assert!(!debug.contains(&token), "debug leaked token: {debug}");
+}

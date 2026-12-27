@@ -5,6 +5,7 @@
 //! table never authorizes a request against another.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::RwLock;
 
 use rand::rngs::OsRng;
@@ -43,9 +44,18 @@ pub enum Need {
 }
 
 /// In-memory token registry. Tokens are opaque and never derived from identity.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct TokenStore {
     entries: RwLock<HashMap<String, Identity>>,
+}
+
+impl fmt::Debug for TokenStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.entries.read().expect("token store poisoned").len();
+        f.debug_struct("TokenStore")
+            .field("tokens", &count)
+            .finish()
+    }
 }
 
 impl TokenStore {
